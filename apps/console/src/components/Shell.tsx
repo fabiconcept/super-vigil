@@ -11,6 +11,7 @@ import {
   Settings,
   LogOut,
   Brain,
+  AlarmClock,
 } from "lucide-react";
 import type { Identity } from "@ai/shared";
 import { api, post, timeAgo } from "../api";
@@ -19,6 +20,7 @@ import { Badge, Btn } from "./ui";
 export type View =
   | "chat"
   | "memory"
+  | "reminders"
   | "approvals"
   | "incidents"
   | "jobs"
@@ -30,6 +32,7 @@ export type View =
 const NAV: Array<{ id: View; label: string; icon: typeof MessageSquare; adminOnly?: boolean }> = [
   { id: "chat", label: "Chat", icon: MessageSquare },
   { id: "memory", label: "Memory", icon: Brain },
+  { id: "reminders", label: "Reminders", icon: AlarmClock },
   { id: "approvals", label: "Approvals", icon: ShieldCheck },
   { id: "incidents", label: "Incidents", icon: AlertTriangle },
   { id: "jobs", label: "Jobs", icon: ListChecks, adminOnly: true },

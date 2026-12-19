@@ -13,10 +13,12 @@ import { Spend } from "./views/Spend";
 import { Audit } from "./views/Audit";
 import { SettingsView } from "./views/SettingsView";
 import { Memory } from "./views/Memory";
+import { Reminders } from "./views/Reminders";
 
 const VALID_VIEWS: View[] = [
   "chat",
   "memory",
+  "reminders",
   "approvals",
   "incidents",
   "jobs",
@@ -83,9 +85,10 @@ export default function App() {
     <Shell user={user} view={view} setView={(v) => navigate(v)} onLogout={() => void signOut()}>
       {view === "chat" && <Chat user={user} />}
       {view === "memory" && <Memory user={user} />}
+      {view === "reminders" && <Reminders />}
       {view === "approvals" && <Approvals focusId={route.param} onNavigate={(id) => navigate("approvals", id)} />}
       {view === "incidents" && <Incidents />}
-      {view === "jobs" && <Jobs />}
+      {view === "jobs" && <Jobs user={user} />}
       {view === "registry" && <Registry user={user} />}
       {view === "spend" && <Spend />}
       {view === "audit" && <Audit />}
