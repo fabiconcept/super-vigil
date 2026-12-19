@@ -14,6 +14,7 @@ import { notify, notifyAdmins } from "../notifications.js";
 import { getApprovalSettings } from "../settings.js";
 import { config } from "../config.js";
 import { executeMcpAction, requesterPlatformId } from "./execute.js";
+import { activateWorker, deleteWorker } from "../scheduling/workers.js";
 
 export interface CreateApprovalInput {
   requester: Identity;
@@ -286,6 +287,12 @@ export async function decideApproval(
   if (decision === "approved" && current.action_type === "mcp_tool") {
     approval = await runApprovedAction(current, identity);
   }
+  if (decision === "approved" && current.action_type === "worker.create") {
+    approval = await runApprovedWorker(current);
+  }
+  if (decision === "rejected" && current.action_type === "worker.create") {
+    await rejectWorkerProposal(id);
+  }
 
   await notify({
     userId: current.requester_id,
@@ -343,6 +350,47 @@ async function runApprovedAction(
     ]);
   }
   return getApprovalRow(current.id);
+}
+
+/** Owner approved an R2 worker proposal: activate it (still dry-run, R4). */
+async function runApprovedWorker(current: ApprovalDto): Promise<ApprovalDto | null> {
+  const full = await queryOne<{ payload: { worker_id?: string } | null }>(
+    "SELECT payload FROM approvals WHERE id = $1",
+    [current.id],
+  );
+  const workerId = full?.payload?.worker_id;
+  if (!workerId) {
+    await query("UPDATE approvals SET status = 'failed', error = $2 WHERE id = $1", [
+      current.id,
+      "malformed payload",
+    ]);
+    return getApprovalRow(current.id);
+  }
+  const worker = await activateWorker(workerId);
+  if (!worker) {
+    await query("UPDATE approvals SET status = 'failed', error = $2 WHERE id = $1", [
+      current.id,
+      "worker missing",
+    ]);
+    return getApprovalRow(current.id);
+  }
+  await query(
+    `UPDATE approvals SET status = 'executed', result = $2::jsonb WHERE id = $1`,
+    [
+      current.id,
+      JSON.stringify(scrubValue({ worker_id: worker.id, status: worker.status, dry_run: worker.dry_run })),
+    ],
+  );
+  return getApprovalRow(current.id);
+}
+
+/** A rejected proposal retires the worker (nothing was ever scheduled). */
+async function rejectWorkerProposal(approvalId: string): Promise<void> {
+  const full = await queryOne<{ payload: { worker_id?: string } | null }>(
+    "SELECT payload FROM approvals WHERE id = $1",
+    [approvalId],
+  );
+  if (full?.payload?.worker_id) await deleteWorker(full.payload.worker_id);
 }
 
 /** Worker job: expire stale pending approvals (PRD: links expire). */

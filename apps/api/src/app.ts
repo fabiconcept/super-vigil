@@ -14,6 +14,16 @@ import { approvalRoutes } from "./routes/approvals.js";
 import { mcpRoutes } from "./routes/mcp.js";
 import { auditRoutes, notificationRoutes, spendRoutes } from "./routes/audit.js";
 import { killSwitchRoutes, opsRoutes, settingsRoutes } from "./routes/settings.js";
+import { reminderRoutes } from "./routes/reminders.js";
+import { workerRoutes } from "./routes/workers.js";
+import { webhookRoutes } from "./routes/webhooks.js";
+
+declare module "fastify" {
+  interface FastifyRequest {
+    /** Raw JSON payload, kept for webhook signature verification (T3.3). */
+    rawBody?: string;
+  }
+}
 
 const ALLOWED_ORIGINS = new Set(
   [
@@ -31,6 +41,23 @@ export async function buildApp() {
   });
 
   await app.register(cookie, { secret: config.sessionSecret });
+
+  // Keep the raw JSON string alongside the parsed body (webhook signatures
+  // are computed over the exact bytes).
+  app.addContentTypeParser<string>(
+    "application/json",
+    { parseAs: "string" },
+    (_req, body, done) => {
+      (_req as { rawBody?: string }).rawBody = body;
+      if (body === "") return done(null, undefined);
+      try {
+        done(null, JSON.parse(body));
+      } catch (err) {
+        done(err as Error, undefined);
+      }
+    },
+  );
+
   await app.register(cors, {
     origin(origin, cb) {
       // Same-origin (no Origin header) and allow-listed callers (console
@@ -65,6 +92,9 @@ export async function buildApp() {
   await app.register(settingsRoutes);
   await app.register(killSwitchRoutes);
   await app.register(opsRoutes);
+  await app.register(reminderRoutes);
+  await app.register(workerRoutes);
+  await app.register(webhookRoutes);
 
   // Serve the built ops console (production). In development the Vite
   // dev server runs separately on :5173.

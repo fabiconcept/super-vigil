@@ -19,6 +19,14 @@ import { mcpRuntime } from "../mcp/runtime.js";
 import { gatedToolExecute, type ToolMeta } from "../mcp/gating.js";
 import { maybeCompact, trimForPrompt } from "./compaction.js";
 import { buildContextSections } from "./context.js";
+import {
+  acknowledgeReminder,
+  cancelReminder,
+  createReminder,
+  listReminders,
+  snoozeReminder,
+} from "../scheduling/reminders.js";
+import { handleCreateWorker } from "../routes/workers.js";
 
 export interface ThreadRow {
   id: string;
@@ -163,6 +171,179 @@ async function buildTools(
   emit: (e: SseEvent) => void,
 ): Promise<ToolSet> {
   const tools: ToolSet = {};
+
+  // Built-in personal tools (Tier 1: automatic, logged). Reminders are the
+  // Scheduler's plain-language surface (FR-22/FR-23); propose_worker follows
+  // the rules for additions (R2: owner approval card).
+  const runBuiltin = async <T>(
+    name: string,
+    args: Record<string, unknown>,
+    fn: () => Promise<T>,
+  ): Promise<T | { status: string; message: string }> => {
+    emit({ type: "tool_call", server: "builtin", tool: name, args, risk_tier: 1 });
+    try {
+      const result = await fn();
+      emit({
+        type: "tool_result",
+        server: "builtin",
+        tool: name,
+        result,
+        truncated: false,
+      });
+      return result;
+    } catch (err) {
+      const message = `Tool failed: ${String(err).slice(0, 500)}`;
+      emit({ type: "tool_result", server: "builtin", tool: name, result: message, truncated: false });
+      return { status: "error", message };
+    }
+  };
+
+  tools["create_reminder"] = tool({
+    description:
+      "Create a reminder for the current user. due_at must be ISO 8601 with the user's UTC offset " +
+      "(compute it from their local time, e.g. 2026-12-20T09:00:00+01:00). Automatic, logged.",
+    inputSchema: jsonSchema({
+      type: "object",
+      properties: {
+        text: { type: "string", description: "What to be reminded about, plain language" },
+        due_at: { type: "string", description: "ISO 8601 with UTC offset" },
+      },
+      required: ["text", "due_at"],
+    }),
+    execute: async (args) =>
+      runBuiltin("create_reminder", args, async () => {
+        const reminder = await createReminder({
+          userId: identity.userId,
+          threadId,
+          text: String(args.text ?? ""),
+          dueAt: String(args.due_at ?? ""),
+          createdBy: identity.userId,
+          actorName: identity.name,
+          onBehalfOf: `AI Assistant, on behalf of ${identity.name}`,
+        });
+        return {
+          status: "ok",
+          reminder_id: reminder.id,
+          due_at: reminder.due_at,
+          timezone: reminder.timezone,
+        };
+      }),
+  });
+
+  tools["list_reminders"] = tool({
+    description: "List the current user's reminders (upcoming first).",
+    inputSchema: jsonSchema({
+      type: "object",
+      properties: {
+        status: {
+          type: "string",
+          description: "Optional filter: pending | snoozed | delivered | acknowledged | cancelled | escalated",
+        },
+      },
+    }),
+    execute: async (args) =>
+      runBuiltin("list_reminders", args, async () => {
+        const rows = await listReminders(identity.userId, {
+          status: typeof args.status === "string" ? args.status : undefined,
+        });
+        return rows.slice(0, 20).map((r) => ({
+          id: r.id,
+          text: r.text,
+          due_at: r.due_at,
+          status: r.status,
+        }));
+      }),
+  });
+
+  tools["snooze_reminder"] = tool({
+    description: "Snooze a reminder (default 10 minutes). Only the owner of the reminder can.",
+    inputSchema: jsonSchema({
+      type: "object",
+      properties: {
+        id: { type: "string", description: "Reminder id" },
+        minutes: { type: "number", description: "Minutes to snooze (default 10)" },
+      },
+      required: ["id"],
+    }),
+    execute: async (args) =>
+      runBuiltin("snooze_reminder", args, async () => {
+        const result = await snoozeReminder(
+          String(args.id ?? ""),
+          identity.userId,
+          typeof args.minutes === "number" ? args.minutes : 10,
+        );
+        if (result.error) return { status: result.error };
+        return { status: "ok", snooze_until: result.reminder?.snooze_until };
+      }),
+  });
+
+  tools["acknowledge_reminder"] = tool({
+    description: "Mark a reminder as acknowledged — the user has seen it.",
+    inputSchema: jsonSchema({
+      type: "object",
+      properties: { id: { type: "string", description: "Reminder id" } },
+      required: ["id"],
+    }),
+    execute: async (args) =>
+      runBuiltin("acknowledge_reminder", args, async () => {
+        const result = await acknowledgeReminder(String(args.id ?? ""), identity.userId);
+        if (result.error) return { status: result.error };
+        return { status: "ok" };
+      }),
+  });
+
+  tools["cancel_reminder"] = tool({
+    description: "Cancel a pending or delivered reminder.",
+    inputSchema: jsonSchema({
+      type: "object",
+      properties: { id: { type: "string", description: "Reminder id" } },
+      required: ["id"],
+    }),
+    execute: async (args) =>
+      runBuiltin("cancel_reminder", args, async () => {
+        const result = await cancelReminder(String(args.id ?? ""), identity.userId);
+        if (result.error) return { status: result.error };
+        return { status: "ok" };
+      }),
+  });
+
+  tools["propose_worker"] = tool({
+    description:
+      "Propose a scheduled worker from the owner-approved catalog (templates: reminder, report, watcher, cleanup). " +
+      "Non-owners create a proposal the owner must approve; the owner activates it directly in dry-run mode.",
+    inputSchema: jsonSchema({
+      type: "object",
+      properties: {
+        template: { type: "string", enum: ["reminder", "report", "watcher", "cleanup"] },
+        name: { type: "string", description: "Short display name" },
+        instruction: { type: "string", description: "What the worker should do, plain language" },
+        schedule_cron: { type: "string", description: "5-field cron, e.g. 0 7 * * *" },
+        timezone: { type: "string", description: "IANA timezone for the schedule" },
+      },
+      required: ["template"],
+    }),
+    execute: async (args) =>
+      runBuiltin("propose_worker", args, async () => {
+        const result = await handleCreateWorker(identity, {
+          template: String(args.template ?? ""),
+          name: typeof args.name === "string" ? args.name : undefined,
+          instruction: typeof args.instruction === "string" ? args.instruction : undefined,
+          schedule_cron: typeof args.schedule_cron === "string" ? args.schedule_cron : undefined,
+          timezone: typeof args.timezone === "string" ? args.timezone : undefined,
+        });
+        if ("error" in result) return { status: "error", message: result.error };
+        return {
+          status: result.approval ? "proposed" : "active",
+          worker_id: result.worker.id,
+          dry_run: result.worker.dry_run,
+          approval_id: result.approval?.id ?? null,
+          note: result.approval
+            ? "Proposal sent to the owner for approval (R2)."
+            : "Activated in dry-run mode; the owner can widen it after a clean trial.",
+        };
+      }),
+  });
+
   const servers = await listServers(true);
   const actorPlatformId = await queryOne<{ platform_user_id: string | null }>(
     "SELECT platform_user_id FROM users WHERE id = $1",

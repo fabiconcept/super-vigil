@@ -75,18 +75,69 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     return { ok: true };
   });
 
-  /** Profile: timezone + email (used for approval/report delivery). */
-  app.patch<{ Body: { timezone?: string; email?: string } }>(
-    "/api/auth/profile",
-    async (req) => {
-      const identity = requireIdentity(req);
-      const timezone = req.body?.timezone;
-      const email = req.body?.email;
-      await query(
-        `UPDATE users SET timezone = COALESCE($2, timezone), email = COALESCE($3, email) WHERE id = $1`,
-        [identity.userId, timezone ?? null, email ?? null],
+  /** Profile: timezone + email + quiet hours (reminder/report delivery). */
+  app.get("/api/auth/profile", async (req) => {
+    const identity = requireIdentity(req);
+    const row = await queryOne<{
+      timezone: string;
+      email: string | null;
+      quiet_hours_start: number | null;
+      quiet_hours_end: number | null;
+    }>(
+      `SELECT timezone, email, quiet_hours_start, quiet_hours_end
+         FROM users WHERE id = $1`,
+      [identity.userId],
+    );
+    return { profile: row ?? null };
+  });
+
+  app.patch<{
+    Body: {
+      timezone?: string;
+      email?: string;
+      quiet_hours_start?: number | null;
+      quiet_hours_end?: number | null;
+    };
+  }>("/api/auth/profile", async (req) => {
+    const identity = requireIdentity(req);
+    const { timezone, email, quiet_hours_start, quiet_hours_end } = req.body ?? {};
+
+    const validHour = (v: unknown): v is number | null =>
+      v === null || v === undefined || (Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 23);
+    if (!validHour(quiet_hours_start) || !validHour(quiet_hours_end)) {
+      return { ok: false, error: "invalid_quiet_hours" };
+    }
+
+    await query(
+      `UPDATE users
+          SET timezone = COALESCE($2, timezone),
+              email = COALESCE($3, email),
+              quiet_hours_start = CASE WHEN $4::int IS NULL THEN quiet_hours_start ELSE $4::int END,
+              quiet_hours_end = CASE WHEN $5::int IS NULL THEN quiet_hours_end ELSE $5::int END
+        WHERE id = $1`,
+      [
+        identity.userId,
+        timezone ?? null,
+        email ?? null,
+        quiet_hours_start === undefined ? null : quiet_hours_start,
+        quiet_hours_end === undefined ? null : quiet_hours_end,
+      ],
+    );
+
+    // The owner's timezone drives the 7:00 report schedules (FR-24).
+    if (timezone) {
+      const owner = await queryOne<{ is_owner: boolean }>(
+        "SELECT is_owner FROM users WHERE id = $1",
+        [identity.userId],
       );
-      return { ok: true };
-    },
-  );
+      if (owner?.is_owner) {
+        await query(
+          `UPDATE schedules SET timezone = $1
+            WHERE kind = 'report' AND name IN ('daily report', 'weekly summary')`,
+          [timezone],
+        );
+      }
+    }
+    return { ok: true };
+  });
 }
