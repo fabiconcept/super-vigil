@@ -12,9 +12,11 @@ import { Registry } from "./views/Registry";
 import { Spend } from "./views/Spend";
 import { Audit } from "./views/Audit";
 import { SettingsView } from "./views/SettingsView";
+import { Memory } from "./views/Memory";
 
 const VALID_VIEWS: View[] = [
   "chat",
+  "memory",
   "approvals",
   "incidents",
   "jobs",
@@ -80,6 +82,7 @@ export default function App() {
   return (
     <Shell user={user} view={view} setView={(v) => navigate(v)} onLogout={() => void signOut()}>
       {view === "chat" && <Chat user={user} />}
+      {view === "memory" && <Memory user={user} />}
       {view === "approvals" && <Approvals focusId={route.param} onNavigate={(id) => navigate("approvals", id)} />}
       {view === "incidents" && <Incidents />}
       {view === "jobs" && <Jobs />}

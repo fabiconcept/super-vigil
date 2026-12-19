@@ -36,11 +36,23 @@ interface LiveState {
   usage?: { model: string; cost_usd: number };
 }
 
+interface SearchHit {
+  id: string;
+  thread_id: string;
+  thread_kind: string;
+  thread_title: string | null;
+  role: string;
+  snippet: string;
+  created_at: string;
+}
+
 export function Chat({ user }: { user: Identity }) {
   const [threads, setThreads] = useState<ThreadDto[]>([]);
   const [threadId, setThreadId] = useState<string | null>(null);
   const [messages, setMessages] = useState<MessageRow[]>([]);
   const [input, setInput] = useState("");
+  const [searchQ, setSearchQ] = useState("");
+  const [hits, setHits] = useState<SearchHit[] | null>(null);
   const [live, setLive] = useState<LiveState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [killed, setKilled] = useState(false);
@@ -124,7 +136,53 @@ export function Chat({ user }: { user: Identity }) {
         <div className="border-b border-zinc-800 px-3 py-2 text-xs font-semibold uppercase tracking-wide text-zinc-500">
           Threads
         </div>
+        <div className="border-b border-zinc-800 p-2">
+          <input
+            className={`${inputClass} !py-1.5 !text-xs`}
+            placeholder="search your messages…"
+            value={searchQ}
+            onChange={(e) => setSearchQ(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key !== "Enter" || !searchQ.trim()) return;
+              api<{ results: SearchHit[] }>(
+                `/api/search?q=${encodeURIComponent(searchQ.trim())}&limit=20`,
+              )
+                .then((r) => setHits(r.results))
+                .catch(() => setHits([]));
+            }}
+          />
+        </div>
         <div className="flex-1 overflow-y-auto p-2">
+          {hits !== null && (
+            <div className="mb-2">
+              <div className="mb-1 flex items-center justify-between px-1 text-[10px] uppercase text-zinc-600">
+                <span>{hits.length} search hit{hits.length === 1 ? "" : "s"}</span>
+                <button className="hover:text-zinc-400" onClick={() => setHits(null)}>
+                  clear
+                </button>
+              </div>
+              {hits.map((h) => (
+                <button
+                  key={h.id}
+                  onClick={() => {
+                    setThreadId(h.thread_id);
+                    setHits(null);
+                    setSearchQ("");
+                  }}
+                  className="mb-1 w-full rounded-md border border-zinc-800 px-2 py-1.5 text-left hover:bg-zinc-900"
+                >
+                  <div className="text-[11px] text-zinc-500">
+                    {h.thread_kind === "personal" ? h.thread_title ?? "My thread" : h.thread_kind}
+                    {" · "}{h.role}
+                  </div>
+                  <div className="line-clamp-2 text-xs text-zinc-300">{h.snippet}</div>
+                </button>
+              ))}
+              {hits.length === 0 && (
+                <div className="px-1 text-[11px] text-zinc-600">No matches in your threads.</div>
+              )}
+            </div>
+          )}
           {threads.map((t) => (
             <button
               key={t.id}
