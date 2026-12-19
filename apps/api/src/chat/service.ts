@@ -7,13 +7,18 @@ import {
 } from "@ai/shared";
 import { query, queryOne } from "../db.js";
 import { isKillSwitchOn } from "../killswitch.js";
-import { CONCIERGE_SYSTEM_PROMPT } from "../model/prompts.js";
+import {
+  CONCIERGE_SYSTEM_PROMPT,
+  OVERSEER_SYSTEM_PROMPT,
+} from "../model/prompts.js";
 import { startStream } from "../model/adapter.js";
 import { costUsd } from "../model/pricing.js";
 import { recordUsage } from "../usage.js";
 import { listServers, getServer, inferRisk } from "../mcp/registry.js";
 import { mcpRuntime } from "../mcp/runtime.js";
 import { gatedToolExecute, type ToolMeta } from "../mcp/gating.js";
+import { maybeCompact, trimForPrompt } from "./compaction.js";
+import { buildContextSections } from "./context.js";
 
 export interface ThreadRow {
   id: string;
@@ -61,6 +66,45 @@ export async function ensurePersonalThread(identity: Identity): Promise<string> 
   return rows[0]!.id;
 }
 
+/**
+ * The shared Ops and Overseer threads (PRD §7): exactly one of each, created
+ * on first listing so admins and the owner always see them (T2.4).
+ */
+export async function ensureSharedThread(
+  kind: "ops" | "overseer",
+): Promise<string> {
+  const existing = await queryOne<{ id: string }>(
+    "SELECT id FROM threads WHERE kind = $1",
+    [kind],
+  );
+  if (existing) return existing.id;
+  const { rows } = await query<{ id: string }>(
+    `INSERT INTO threads (kind, title) VALUES ($1, $2)
+     ON CONFLICT (kind) WHERE kind IN ('ops','overseer') DO NOTHING
+     RETURNING id`,
+    [kind, kind === "ops" ? "Ops" : "Overseer"],
+  );
+  if (rows[0]) return rows[0].id;
+  const retry = await queryOne<{ id: string }>(
+    "SELECT id FROM threads WHERE kind = $1",
+    [kind],
+  );
+  if (!retry) throw new Error(`failed to ensure ${kind} thread`);
+  return retry.id;
+}
+
+/** Latest nightly digest for the Overseer (written by the Librarian job). */
+async function overseerDigestSection(): Promise<string> {
+  const row = await queryOne<{ title: string; content: string }>(
+    `SELECT title, content FROM platform_knowledge
+      WHERE kind = 'digest' ORDER BY updated_at DESC LIMIT 1`,
+  );
+  if (!row) {
+    return "\n\n## Nightly digest\nNo digest yet — it appears after the Librarian's first run.";
+  }
+  return `\n\n## Nightly digest (${row.title})\n${row.content}`;
+}
+
 async function insertMessage(
   threadId: string,
   role: "user" | "assistant" | "tool",
@@ -102,8 +146,8 @@ async function loadHistory(threadId: string, limit = 40): Promise<ModelMessage[]
     .reverse()
     .map((r) =>
       r.role === "user"
-        ? { role: "user" as const, content: r.content }
-        : { role: "assistant" as const, content: r.content },
+        ? { role: "user" as const, content: trimForPrompt(r.content) }
+        : { role: "assistant" as const, content: trimForPrompt(r.content) },
     );
 }
 
@@ -207,12 +251,29 @@ export async function* runChatTurn(params: ChatTurnParams): AsyncGenerator<SseEv
   const drain = (): SseEvent[] => queue.splice(0, queue.length);
 
   const history = await loadHistory(threadId);
-  const system =
-    CONCIERGE_SYSTEM_PROMPT +
-    (thread.summary ? `\n\n## Earlier context in this thread (summary)\n${thread.summary}` : "") +
-    (killed
-      ? "\n\n## Kill switch is ON\nYou are read-only. Do not attempt any changes; explain status only."
-      : "");
+
+  // System prompt: role prompt per thread kind + memory layers 3–4 (PRD §7).
+  let system =
+    thread.kind === "overseer"
+      ? OVERSEER_SYSTEM_PROMPT
+      : CONCIERGE_SYSTEM_PROMPT;
+  if (thread.kind === "overseer") {
+    system += await overseerDigestSection();
+  } else {
+    if (thread.summary) {
+      system += `\n\n## Earlier context in this thread (summary)\n${thread.summary}`;
+    }
+    const { memory, knowledge } = await buildContextSections(
+      identity.userId,
+      userText,
+    );
+    if (thread.kind === "personal") system += memory;
+    system += knowledge;
+  }
+  if (killed) {
+    system +=
+      "\n\n## Kill switch is ON\nYou are read-only. Do not attempt any changes; explain status only.";
+  }
 
   let tools: ToolSet = {};
   if (!killed) {
@@ -321,4 +382,11 @@ export async function* runChatTurn(params: ChatTurnParams): AsyncGenerator<SseEv
     costUsd: cost,
   });
   yield { type: "done", message_id: messageId };
+
+  // Compaction runs after the reply is delivered (PRD §7 threshold trigger).
+  try {
+    await maybeCompact(threadId);
+  } catch (err) {
+    console.error("[chat] compaction failed:", String(err).slice(0, 300));
+  }
 }

@@ -9,6 +9,7 @@ import { attachIdentity } from "./auth.js";
 import { authRoutes } from "./routes/auth.js";
 import { threadRoutes } from "./routes/threads.js";
 import { chatRoutes } from "./routes/chat.js";
+import { memoryRoutes } from "./routes/memory.js";
 import { approvalRoutes } from "./routes/approvals.js";
 import { mcpRoutes } from "./routes/mcp.js";
 import { auditRoutes, notificationRoutes, spendRoutes } from "./routes/audit.js";
@@ -55,6 +56,7 @@ export async function buildApp() {
   await app.register(authRoutes);
   await app.register(threadRoutes);
   await app.register(chatRoutes);
+  await app.register(memoryRoutes);
   await app.register(approvalRoutes);
   await app.register(mcpRoutes);
   await app.register(auditRoutes);
