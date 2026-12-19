@@ -1,0 +1,40 @@
+{
+  "name": "sp-ai-platform",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AI Operations Assistant — always-on, model-agnostic platform assistant (see Platform-PRD.md)",
+  "packageManager": "pnpm@10.17.1",
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
+  },
+  "scripts": {
+    "dev": "pnpm --parallel --filter @ai/api --filter @ai/console dev",
+    "dev:api": "pnpm --filter @ai/api dev",
+    "dev:console": "pnpm --filter @ai/console dev",
+    "dev:worker": "pnpm --filter @ai/worker dev",
+    "build": "pnpm --filter @ai/shared build && pnpm --filter @ai/api build && pnpm --filter @ai/console build && pnpm --filter @ai/worker build",
+    "start:api": "pnpm --filter @ai/api start",
+    "start:worker": "pnpm --filter @ai/worker start",
+    "typecheck": "pnpm --filter @ai/shared build && pnpm --filter @ai/api build && pnpm -r typecheck",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "db:migrate": "node --env-file-if-exists=.env db/db-migrate.mjs",
+    "db:seed": "node --env-file-if-exists=.env db/seed.mjs",
+    "eval": "node --env-file-if-exists=.env evals/run.mjs",
+    "eval:dry": "node evals/run.mjs --dry"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^22.10.0",
+    "eslint": "^9.17.0",
+    "typescript": "^5.7.2",
+    "typescript-eslint": "^8.19.0",
+    "vitest": "^3.2.4"
+  },
+  "dependencies": {
+    "pg": "^8.23.1"
+  }
+}
