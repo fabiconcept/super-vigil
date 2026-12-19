@@ -1,0 +1,324 @@
+import { jsonSchema, tool, type ModelMessage, type ToolSet } from "ai";
+import {
+  hasRequiredRole,
+  scrub,
+  type Identity,
+  type SseEvent,
+} from "@ai/shared";
+import { query, queryOne } from "../db.js";
+import { isKillSwitchOn } from "../killswitch.js";
+import { CONCIERGE_SYSTEM_PROMPT } from "../model/prompts.js";
+import { startStream } from "../model/adapter.js";
+import { costUsd } from "../model/pricing.js";
+import { recordUsage } from "../usage.js";
+import { listServers, getServer, inferRisk } from "../mcp/registry.js";
+import { mcpRuntime } from "../mcp/runtime.js";
+import { gatedToolExecute, type ToolMeta } from "../mcp/gating.js";
+
+export interface ThreadRow {
+  id: string;
+  kind: "personal" | "ops" | "overseer";
+  user_id: string | null;
+  title: string | null;
+  summary: string | null;
+}
+
+export async function getThread(id: string): Promise<ThreadRow | null> {
+  return queryOne<ThreadRow>(
+    "SELECT id, kind, user_id, title, summary FROM threads WHERE id = $1",
+    [id],
+  );
+}
+
+/** Personal threads are private; ops needs admin; overseer is owner-only. */
+export function authorizeThread(thread: ThreadRow, identity: Identity): void {
+  const deny = (msg: string) => {
+    const err = new Error(msg) as Error & { statusCode: number };
+    err.statusCode = 403;
+    throw err;
+  };
+  if (thread.kind === "personal" && thread.user_id !== identity.userId) {
+    deny("This thread belongs to someone else");
+  }
+  if (thread.kind === "ops" && identity.platformRole !== "admin") {
+    deny("The Ops thread is visible to admins");
+  }
+  if (thread.kind === "overseer" && !identity.isOwner) {
+    deny("The Overseer thread is owner-only");
+  }
+}
+
+export async function ensurePersonalThread(identity: Identity): Promise<string> {
+  const existing = await queryOne<{ id: string }>(
+    "SELECT id FROM threads WHERE kind = 'personal' AND user_id = $1",
+    [identity.userId],
+  );
+  if (existing) return existing.id;
+  const { rows } = await query<{ id: string }>(
+    `INSERT INTO threads (kind, user_id, title) VALUES ('personal', $1, $2) RETURNING id`,
+    [identity.userId, `${identity.name}'s thread`],
+  );
+  return rows[0]!.id;
+}
+
+async function insertMessage(
+  threadId: string,
+  role: "user" | "assistant" | "tool",
+  content: string,
+  extra: {
+    toolName?: string;
+    model?: string;
+    tokensIn?: number;
+    tokensOut?: number;
+    costUsd?: number;
+  } = {},
+): Promise<string> {
+  const { rows } = await query<{ id: string }>(
+    `INSERT INTO messages (thread_id, role, content, tool_name, model, tokens_in, tokens_out, cost_usd)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+    [
+      threadId,
+      role,
+      content,
+      extra.toolName ?? null,
+      extra.model ?? null,
+      extra.tokensIn ?? 0,
+      extra.tokensOut ?? 0,
+      (extra.costUsd ?? 0).toFixed(6),
+    ],
+  );
+  await query("UPDATE threads SET updated_at = now() WHERE id = $1", [threadId]);
+  return rows[0]!.id;
+}
+
+async function loadHistory(threadId: string, limit = 40): Promise<ModelMessage[]> {
+  const { rows } = await query<{ role: string; content: string }>(
+    `SELECT role, content FROM messages
+      WHERE thread_id = $1 AND role IN ('user', 'assistant')
+      ORDER BY seq DESC LIMIT $2`,
+    [threadId, limit],
+  );
+  return rows
+    .reverse()
+    .map((r) =>
+      r.role === "user"
+        ? { role: "user" as const, content: r.content }
+        : { role: "assistant" as const, content: r.content },
+    );
+}
+
+/**
+ * Builds the tool set the model may use for this turn: only active MCP
+ * servers, only tools enabled in the registry, only tools whose required
+ * role the requester holds, never tier 5. Each execute goes through the
+ * autonomy-tier gate.
+ */
+async function buildTools(
+  identity: Identity,
+  threadId: string,
+  emit: (e: SseEvent) => void,
+): Promise<ToolSet> {
+  const tools: ToolSet = {};
+  const servers = await listServers(true);
+  const actorPlatformId = await queryOne<{ platform_user_id: string | null }>(
+    "SELECT platform_user_id FROM users WHERE id = $1",
+    [identity.userId],
+  ).then((r) => r?.platform_user_id ?? null);
+
+  for (const server of servers) {
+    if (server.status !== "active") continue;
+    try {
+      const spec = await getServer(server.name);
+      if (!spec) continue;
+      const runtimeTools = await mcpRuntime.listTools(spec, actorPlatformId);
+      for (const [name, def] of Object.entries(runtimeTools)) {
+        const registered = server.tools?.find((t) => t.tool_name === name);
+        if (registered && !registered.enabled) continue;
+        const inferred = inferRisk(name);
+        const meta: ToolMeta = {
+          server: server.name,
+          tool: name,
+          description: registered?.description ?? (typeof def.description === "string" ? def.description : null),
+          risk_tier: registered?.risk_tier ?? inferred.tier,
+          risk_kind: registered?.risk_kind ?? inferred.kind,
+          required_role: registered?.required_role ?? inferred.role,
+        };
+        if (meta.risk_tier >= 5) continue;
+        if (!hasRequiredRole(identity, meta.required_role)) continue;
+
+        const inputSchema = (def as { inputSchema?: unknown }).inputSchema;
+        tools[`${server.name}_${name}`] = tool({
+          description: (meta.description ?? name).slice(0, 1000),
+          inputSchema: jsonSchema((inputSchema ?? { type: "object", properties: {} }) as never),
+          execute: async (args: Record<string, unknown>) => {
+            try {
+              return await gatedToolExecute({ identity, threadId, meta, args: args ?? {}, emit });
+            } catch (err) {
+              const message = `Tool failed: ${String(err).slice(0, 500)}`;
+              emit({
+                type: "tool_result",
+                server: meta.server,
+                tool: meta.tool,
+                result: message,
+                truncated: false,
+              });
+              return { status: "error", message };
+            }
+          },
+        });
+      }
+    } catch (err) {
+      console.error(`[chat] skipping MCP server ${server.name}:`, String(err).slice(0, 300));
+    }
+  }
+  return tools;
+}
+
+export interface ChatTurnParams {
+  identity: Identity;
+  threadId: string;
+  text: string;
+}
+
+/**
+ * One chat turn: persists the user message, streams the reply (SSE events),
+ * runs gated tools, records usage and persists the assistant message.
+ */
+export async function* runChatTurn(params: ChatTurnParams): AsyncGenerator<SseEvent> {
+  const { identity, threadId } = params;
+  const thread = await getThread(threadId);
+  if (!thread) {
+    yield { type: "error", message: "thread_not_found" };
+    return;
+  }
+  authorizeThread(thread, identity);
+
+  const killed = await isKillSwitchOn();
+  const userText = scrub(params.text.trim());
+  if (!userText) {
+    yield { type: "error", message: "empty_message" };
+    return;
+  }
+
+  await insertMessage(threadId, "user", userText);
+
+  const queue: SseEvent[] = [];
+  const emit = (e: SseEvent) => queue.push(e);
+  const drain = (): SseEvent[] => queue.splice(0, queue.length);
+
+  const history = await loadHistory(threadId);
+  const system =
+    CONCIERGE_SYSTEM_PROMPT +
+    (thread.summary ? `\n\n## Earlier context in this thread (summary)\n${thread.summary}` : "") +
+    (killed
+      ? "\n\n## Kill switch is ON\nYou are read-only. Do not attempt any changes; explain status only."
+      : "");
+
+  let tools: ToolSet = {};
+  if (!killed) {
+    try {
+      tools = await buildTools(identity, threadId, emit);
+    } catch (err) {
+      console.error("[chat] tool build failed:", String(err).slice(0, 300));
+    }
+  }
+
+  const messages: ModelMessage[] = [
+    ...history,
+    { role: "user", content: userText },
+  ];
+
+  let started: Awaited<ReturnType<typeof startStream>>;
+  try {
+    started = await startStream("mid", { system, messages, tools });
+  } catch (err) {
+    yield { type: "error", message: `model_unavailable: ${String(err).slice(0, 300)}` };
+    return;
+  }
+
+  let assistantText = "";
+  const iterator = started.stream[Symbol.asyncIterator]();
+  try {
+    for (;;) {
+      const { done, value } = await iterator.next();
+      if (done) break;
+      for (const e of drain()) yield e;
+
+      const part = value as Record<string, unknown>;
+      const type = part.type as string;
+      if (type === "text-delta") {
+        const delta = String(part.text ?? part.textDelta ?? "");
+        if (delta) {
+          assistantText += delta;
+          yield { type: "delta", text: delta };
+        }
+      } else if (type === "tool-call") {
+        // Emission happens inside the gated execute; here we only archive.
+        await insertMessage(
+          threadId,
+          "tool",
+          scrub(
+            JSON.stringify({
+              tool: String(part.toolName ?? ""),
+              input: part.input ?? part.args ?? {},
+            }),
+          ),
+          { toolName: String(part.toolName ?? "tool") },
+        );
+      } else if (type === "tool-result" || type === "tool-error") {
+        const output =
+          (part.output as unknown) ??
+          (part.result as unknown) ??
+          (part.error as unknown) ??
+          "";
+        await insertMessage(
+          threadId,
+          "tool",
+          scrub(typeof output === "string" ? output : JSON.stringify(output)).slice(0, 50_000),
+          { toolName: String(part.toolName ?? "tool") },
+        );
+      } else if (type === "error") {
+        throw part.error instanceof Error ? part.error : new Error(String(part.error));
+      }
+    }
+    for (const e of drain()) yield e;
+  } catch (err) {
+    for (const e of drain()) yield e;
+    yield { type: "error", message: String(err).slice(0, 500) };
+    return;
+  }
+
+  // Usage + cost (PRD §6 budget).
+  const usage = await started.usage;
+  const cost = costUsd(started.model, usage.inputTokens, usage.outputTokens);
+  await recordUsage({
+    role: started.role,
+    provider: started.provider,
+    model: started.model,
+    category: "chat",
+    userId: identity.userId,
+    threadId,
+    inputTokens: usage.inputTokens,
+    outputTokens: usage.outputTokens,
+    costUsd: cost,
+  });
+  yield {
+    type: "usage",
+    role: started.role,
+    model: started.model,
+    cost_usd: cost,
+    tokens_in: usage.inputTokens,
+    tokens_out: usage.outputTokens,
+  };
+
+  const finalText = scrub(assistantText) || (killed
+    ? "The kill switch is on, so I am read-only right now. Nothing will be changed until it is switched off."
+    : "");
+  const messageId = await insertMessage(threadId, "assistant", finalText, {
+    model: `${started.provider}/${started.model}`,
+    tokensIn: usage.inputTokens,
+    tokensOut: usage.outputTokens,
+    costUsd: cost,
+  });
+  yield { type: "done", message_id: messageId };
+}
