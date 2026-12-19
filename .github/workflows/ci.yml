@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: ai_platform
+          POSTGRES_PASSWORD: ai_platform
+          POSTGRES_DB: ai_platform
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U ai_platform -d ai_platform"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://ai_platform:ai_platform@localhost:5433/ai_platform
+      SESSION_SECRET: ci-secret
+      DEV_LOGIN: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Unit tests
+        run: pnpm test
+
+      - name: Eval suite (dry)
+        run: pnpm eval:dry
+
+      - name: Build
+        run: pnpm build
+
+      - name: Migrate + seed
+        run: |
+          pnpm db:migrate
+          pnpm db:seed
+
+      - name: Migrations are idempotent
+        run: pnpm db:migrate
