@@ -1,10 +1,11 @@
 import { HANDLERS, SYSTEM_JOBS, seedSystemJobs, type JobRow } from "./handlers.js";
-import { cronMatches } from "./cron.js";
+import { cronMatches, wallClock } from "./cron.js";
 import { query, closePool } from "../db.js";
+import { isKillSwitchOn } from "../killswitch.js";
 
 export { HANDLERS, SYSTEM_JOBS, seedSystemJobs, closePool };
 export type { JobRow };
-export { cronMatches };
+export { cronMatches, wallClock };
 
 const TICK_MS = 5_000;
 const MAX_PER_TICK = 5;
@@ -83,11 +84,19 @@ export async function runJob(job: JobRow): Promise<{ ok: boolean; detail: string
 
 /**
  * Enqueue jobs from the `schedules` table whose cron matches the current
- * UTC minute (at most one enqueue per schedule per minute).
+ * minute in the schedule's own timezone (at most one enqueue per schedule
+ * per minute).
  */
 export async function enqueueScheduledSchedules(now = new Date()): Promise<number> {
-  const { rows } = await query<{ id: string; kind: string; cron: string; payload: Record<string, unknown>; owner_id: string | null }>(
-    `SELECT id, kind, cron, payload, owner_id FROM schedules
+  const { rows } = await query<{
+    id: string;
+    kind: string;
+    cron: string;
+    timezone: string;
+    payload: Record<string, unknown>;
+    owner_id: string | null;
+  }>(
+    `SELECT id, kind, cron, timezone, payload, owner_id FROM schedules
       WHERE enabled AND (last_run_at IS NULL OR last_run_at < date_trunc('minute', $1::timestamptz))`,
     [now],
   );
@@ -95,7 +104,7 @@ export async function enqueueScheduledSchedules(now = new Date()): Promise<numbe
   for (const row of rows) {
     let matches: boolean;
     try {
-      matches = cronMatches(row.cron, now);
+      matches = cronMatches(row.cron, wallClock(now, row.timezone || "UTC"));
     } catch {
       matches = false;
     }
@@ -112,6 +121,8 @@ export async function enqueueScheduledSchedules(now = new Date()): Promise<numbe
 
 /** One worker tick: enqueue schedules, claim due jobs, run them. */
 export async function tick(now = new Date()): Promise<number> {
+  // FR-33: the kill switch stops jobs too (chat goes read-only, git blocked).
+  if (await isKillSwitchOn()) return 0;
   await enqueueScheduledSchedules(now);
   const jobs = await claimDueJobs();
   for (const job of jobs) {

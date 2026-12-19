@@ -13,6 +13,8 @@ export const config = {
   platformUrl: (process.env.PLATFORM_URL ?? "https://uqc-admin.vercel.app").replace(/\/$/, ""),
   devLogin: process.env.DEV_LOGIN === "1",
   resendApiKey: process.env.RESEND_API_KEY ?? "",
+  /** Optional: verifies Resend webhook signatures (svix scheme) when set. */
+  resendWebhookSecret: process.env.RESEND_WEBHOOK_SECRET ?? "",
   emailFrom: process.env.EMAIL_FROM ?? "AI Assistant <assistant@localhost>",
   logLevel: process.env.LOG_LEVEL ?? "info",
   /** Built ops console (served in production; Vite dev server in development). */

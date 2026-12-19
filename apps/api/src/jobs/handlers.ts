@@ -4,6 +4,9 @@ import { notifyAdmins } from "../notifications.js";
 import { expirePendingApprovals } from "../approvals/engine.js";
 import { healthCheck, listServers } from "../mcp/registry.js";
 import { maybeCompact } from "../chat/compaction.js";
+import { reminderTick } from "../scheduling/reminders.js";
+import { retryFailedDeliveries } from "../email.js";
+import { runReportJob, workerRun } from "../scheduling/workers.js";
 
 export interface JobPayload {
   interval_minutes?: number;
@@ -177,10 +180,36 @@ async function buildDigest(): Promise<string> {
 }
 
 /**
- * Phase 3 kinds are queued but not yet executed; they report as skipped so
- * the runner does not mark them failed while the schedule exists.
+ * Phase 3 handlers (T3.1–T3.5): reminder sweep every minute, delivery
+ * retries, reports on cron schedules, worker execution. `watcher` stays a
+ * stub until log ingestion lands in Phase 6.
  */
-const phase3 = (kind: string): JobHandler => async () => `skipped (${kind}, phase 3)`;
+async function reminderHandler(_job: JobRow): Promise<string> {
+  const t = await reminderTick();
+  return `delivered: ${t.delivered}, nudged: ${t.nudged}, escalated: ${t.escalated}`;
+}
+
+async function deliveryRetry(_job: JobRow): Promise<string> {
+  const r = await retryFailedDeliveries();
+  return `retried: ${r.retried}, sent: ${r.sent}`;
+}
+
+async function reportHandler(job: JobRow): Promise<string> {
+  const period = job.payload?.period === "weekly" ? "weekly" : "daily";
+  return runReportJob(period);
+}
+
+async function workerHandler(job: JobRow): Promise<string> {
+  const workerId = job.payload?.worker_id;
+  if (typeof workerId !== "string" || !workerId) throw new Error("payload.worker_id missing");
+  return workerRun(workerId);
+}
+
+/** Weekly summary alias — same pipeline, weekly window. */
+const weeklySummary = (_job: JobRow): Promise<string> => runReportJob("weekly");
+
+const watcher = (_job: JobRow): Promise<string> =>
+  Promise.resolve("watcher idle: log ingestion arrives in Phase 6");
 
 export const HANDLERS: Record<string, JobHandler> = {
   budget_alert: budgetAlert,
@@ -188,10 +217,12 @@ export const HANDLERS: Record<string, JobHandler> = {
   mcp_health: mcpHealth,
   session_cleanup: sessionCleanup,
   librarian,
-  reminder: phase3("reminder"),
-  report: phase3("report"),
-  digest: phase3("digest"),
-  watcher: phase3("watcher"),
+  reminder: reminderHandler,
+  delivery_retry: deliveryRetry,
+  report: reportHandler,
+  digest: weeklySummary,
+  worker: workerHandler,
+  watcher,
 };
 
 /** System jobs the worker keeps alive on every boot. */
@@ -205,7 +236,39 @@ export const SYSTEM_JOBS: Array<{
   { kind: "mcp_health", name: "MCP health", intervalMinutes: 5 },
   { kind: "session_cleanup", name: "session cleanup", intervalMinutes: 360 },
   { kind: "librarian", name: "librarian nightly", intervalMinutes: 1440 },
+  { kind: "reminder", name: "reminder sweep", intervalMinutes: 1 },
+  { kind: "delivery_retry", name: "email retries", intervalMinutes: 5 },
 ];
+
+/**
+ * Cron schedules that must exist (FR-24/FR-26): the daily report at 7:00
+ * and the weekly summary, both in the owner's timezone.
+ */
+export async function seedSystemSchedules(): Promise<number> {
+  const owner = await queryOne<{ timezone: string }>(
+    `SELECT timezone FROM users WHERE is_owner ORDER BY created_at LIMIT 1`,
+  );
+  const tz = owner?.timezone ?? "UTC";
+  const defs: Array<{ name: string; cron: string; payload: Record<string, unknown> }> = [
+    { name: "daily report", cron: "0 7 * * *", payload: { period: "daily" } },
+    { name: "weekly summary", cron: "0 7 * * 0", payload: { period: "weekly" } },
+  ];
+  let seeded = 0;
+  for (const def of defs) {
+    const existing = await queryOne<{ id: string }>(
+      `SELECT id FROM schedules WHERE name = $1 AND kind = 'report'`,
+      [def.name],
+    );
+    if (existing) continue;
+    await query(
+      `INSERT INTO schedules (name, kind, cron, timezone, payload, enabled)
+       VALUES ($1, 'report', $2, $3, $4::jsonb, TRUE)`,
+      [def.name, def.cron, tz, JSON.stringify(def.payload)],
+    );
+    seeded += 1;
+  }
+  return seeded;
+}
 
 export async function seedSystemJobs(): Promise<number> {
   let seeded = 0;
@@ -227,6 +290,7 @@ export async function seedSystemJobs(): Promise<number> {
     );
     seeded += 1;
   }
+  seeded += await seedSystemSchedules();
   return seeded;
 }
 

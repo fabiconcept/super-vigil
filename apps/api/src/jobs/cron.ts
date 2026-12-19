@@ -1,7 +1,8 @@
 /**
  * Minimal 5-field cron matcher (minute hour day-of-month month day-of-week)
  * for the `schedules` table: supports star, numbers, comma lists and step
- * syntax (star-slash-n). Runs in UTC.
+ * syntax (star-slash-n). Matches against wall-clock time — pass a Date
+ * already converted with wallClock() for non-UTC schedules.
  */
 interface Field {
   /** null = wildcard; otherwise the explicit set of allowed values. */
@@ -56,4 +57,30 @@ export function cronMatches(expr: string, date: Date): boolean {
   // Standard cron: when both day fields are restricted, either may match.
   if (domRestricted && dowRestricted) return domOk || dowOk;
   return domOk && dowOk;
+}
+
+/**
+ * Converts an instant to a Date whose UTC fields carry the wall-clock time
+ * in `timeZone` (e.g. 7:00 in the owner's zone), so cronMatches can stay
+ * UTC-only. Unknown timezones fall back to UTC.
+ */
+export function wallClock(date: Date, timeZone: string): Date {
+  try {
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23",
+    }).formatToParts(date);
+    const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? "0");
+    return new Date(
+      Date.UTC(get("year"), get("month") - 1, get("day"), get("hour"), get("minute"), get("second")),
+    );
+  } catch {
+    return date;
+  }
 }
