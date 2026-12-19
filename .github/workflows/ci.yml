@@ -45,6 +45,16 @@ jobs:
       - name: Lint
         run: pnpm lint
 
+      # Migrate before tests: DB-backed suites gate on DATABASE_URL and need
+      # the schema to exist.
+      - name: Migrate + seed
+        run: |
+          pnpm db:migrate
+          pnpm db:seed
+
+      - name: Migrations are idempotent
+        run: pnpm db:migrate
+
       - name: Unit tests
         run: pnpm test
 
@@ -53,11 +63,3 @@ jobs:
 
       - name: Build
         run: pnpm build
-
-      - name: Migrate + seed
-        run: |
-          pnpm db:migrate
-          pnpm db:seed
-
-      - name: Migrations are idempotent
-        run: pnpm db:migrate
