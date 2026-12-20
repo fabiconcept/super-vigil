@@ -27,6 +27,12 @@ import {
   snoozeReminder,
 } from "../scheduling/reminders.js";
 import { handleCreateWorker } from "../routes/workers.js";
+import { handleInviteMember } from "../routes/onboarding.js";
+import {
+  completeOnboardingTask,
+  getOnboardingStatus,
+  onboardingContext,
+} from "../onboarding/checklist.js";
 
 export interface ThreadRow {
   id: string;
@@ -344,6 +350,63 @@ async function buildTools(
       }),
   });
 
+  // FR-28: tier-3 gated invite. The one-time link is minted and emailed only
+  // after the owner approves — no token ever exists in the model's context.
+  if (identity.platformRole === "admin") {
+    tools["invite_member"] = tool({
+      description:
+        "Invite a new team member. Prepares the invite and asks the owner to approve it (tier 3, user/role change); " +
+        "on approval the account is created in the platform and a one-time sign-in link is emailed directly. " +
+        "Tokens and passwords never appear in chat — never ask for them.",
+      inputSchema: jsonSchema({
+        type: "object",
+        properties: {
+          name: { type: "string", description: "Their full name" },
+          email: { type: "string", description: "Where the one-time sign-in link goes" },
+          role: { type: "string", enum: ["admin", "operator"] },
+          level: { type: "number", description: "Platform experience level 1–5 (optional)" },
+        },
+        required: ["name", "email", "role"],
+      }),
+      execute: async (args) =>
+        runBuiltin("invite_member", args, async () => {
+          const result = await handleInviteMember(identity, {
+            name: args.name,
+            email: args.email,
+            role: args.role,
+            level: args.level,
+          });
+          if ("error" in result) return { status: "error", message: result.error };
+          return {
+            status: "approval_pending",
+            approval_id: result.approval.id,
+            invite_id: result.invite_id,
+            message:
+              "Invite prepared. Nothing was created yet — it waits for the owner's approval (tier 3). " +
+              "Tell them it is in the Approvals inbox; once approved, the sign-in link is emailed directly.",
+          };
+        }),
+    });
+  }
+
+  tools["onboarding_status"] = tool({
+    description:
+      "The current user's onboarding checklist and progress. Use it to guide a new team member through " +
+      "their starter tasks and to give feedback when one is completed.",
+    inputSchema: jsonSchema({ type: "object", properties: {} }),
+    execute: async (args) =>
+      runBuiltin("onboarding_status", args, async () => {
+        const status = await getOnboardingStatus(identity.userId);
+        return {
+          status: "ok",
+          done: status.done,
+          total: status.total,
+          next: status.next,
+          tasks: status.tasks,
+        };
+      }),
+  });
+
   const servers = await listServers(true);
   const actorPlatformId = await queryOne<{ platform_user_id: string | null }>(
     "SELECT platform_user_id FROM users WHERE id = $1",
@@ -426,6 +489,8 @@ export async function* runChatTurn(params: ChatTurnParams): AsyncGenerator<SseEv
   }
 
   await insertMessage(threadId, "user", userText);
+  // FR-29: the first message is the first starter task completing itself.
+  void completeOnboardingTask(identity.userId, "first_message");
 
   const queue: SseEvent[] = [];
   const emit = (e: SseEvent) => queue.push(e);
@@ -448,7 +513,10 @@ export async function* runChatTurn(params: ChatTurnParams): AsyncGenerator<SseEv
       identity.userId,
       userText,
     );
-    if (thread.kind === "personal") system += memory;
+    if (thread.kind === "personal") {
+      system += memory;
+      system += await onboardingContext(identity.userId, identity.name);
+    }
     system += knowledge;
   }
   if (killed) {

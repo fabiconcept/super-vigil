@@ -11,6 +11,14 @@ export const config = {
   sessionSecret: process.env.SESSION_SECRET ?? "dev-secret-change-me",
   databaseUrl: process.env.DATABASE_URL ?? "",
   platformUrl: (process.env.PLATFORM_URL ?? "https://uqc-admin.vercel.app").replace(/\/$/, ""),
+  /**
+   * Admin bearer token for the main platform (R5: own credential, secret
+   * store only, never shown to a model). Lets approved invites create the
+   * account in the platform's admin system. Unset → local-only invites.
+   */
+  platformAdminToken: process.env.PLATFORM_ADMIN_TOKEN ?? "",
+  /** One-time sign-in links expire after 7 days. */
+  inviteTtlHours: 168,
   devLogin: process.env.DEV_LOGIN === "1",
   resendApiKey: process.env.RESEND_API_KEY ?? "",
   /** Optional: verifies Resend webhook signatures (svix scheme) when set. */

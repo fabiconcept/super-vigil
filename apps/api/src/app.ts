@@ -17,6 +17,7 @@ import { killSwitchRoutes, opsRoutes, settingsRoutes } from "./routes/settings.j
 import { reminderRoutes } from "./routes/reminders.js";
 import { workerRoutes } from "./routes/workers.js";
 import { webhookRoutes } from "./routes/webhooks.js";
+import { onboardingRoutes } from "./routes/onboarding.js";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -95,6 +96,7 @@ export async function buildApp() {
   await app.register(reminderRoutes);
   await app.register(workerRoutes);
   await app.register(webhookRoutes);
+  await app.register(onboardingRoutes);
 
   // Serve the built ops console (production). In development the Vite
   // dev server runs separately on :5173.

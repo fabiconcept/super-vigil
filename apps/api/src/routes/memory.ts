@@ -3,6 +3,7 @@ import { requireIdentity } from "../auth.js";
 import { audit } from "../audit.js";
 import { query, queryOne } from "../db.js";
 import { PRIVACY_NOTICE } from "../chat/context.js";
+import { completeOnboardingTask } from "../onboarding/checklist.js";
 
 const MEMORY_KINDS = ["preference", "fact", "recurring", "onboarding", "note"];
 const KNOWLEDGE_KINDS = ["runbook", "incident", "decision", "doc", "digest", "map"];
@@ -50,6 +51,8 @@ export async function memoryRoutes(app: FastifyInstance): Promise<void> {
         targetId: rows[0]!.id,
         result: "ok",
       });
+      // FR-29: teaching the assistant something is a starter task.
+      void completeOnboardingTask(identity.userId, "save_memory");
       return { memory: rows[0] };
     },
   );

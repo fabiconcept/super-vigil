@@ -15,6 +15,7 @@ import { getApprovalSettings } from "../settings.js";
 import { config } from "../config.js";
 import { executeMcpAction, requesterPlatformId } from "./execute.js";
 import { activateWorker, deleteWorker } from "../scheduling/workers.js";
+import { revokeInviteForApproval, runApprovedInvite } from "../onboarding/invites.js";
 
 export interface CreateApprovalInput {
   requester: Identity;
@@ -249,7 +250,12 @@ export async function decideApproval(
   if (current.status !== "pending") return { approval: null, error: "already_decided" };
 
   const settings = await getApprovalSettings();
-  if (!canApprove(identity, current.tier, settings, current.requester_id)) {
+  // Owner self-approval is allowed for invites only: FR-28 is owner-initiated
+  // ("add Sarah as an operator") and there may be no second approver.
+  const canDecide =
+    canApprove(identity, current.tier, settings, current.requester_id) ||
+    (current.action_type === "user.invite" && identity.isOwner);
+  if (!canDecide) {
     await audit({
       actorId: identity.userId,
       actorName: identity.name,
@@ -292,6 +298,12 @@ export async function decideApproval(
   }
   if (decision === "rejected" && current.action_type === "worker.create") {
     await rejectWorkerProposal(id);
+  }
+  if (decision === "approved" && current.action_type === "user.invite") {
+    approval = await runApprovedInviteAction(current);
+  }
+  if (decision === "rejected" && current.action_type === "user.invite") {
+    await revokeInviteForApproval(id);
   }
 
   await notify({
@@ -391,6 +403,27 @@ async function rejectWorkerProposal(approvalId: string): Promise<void> {
     [approvalId],
   );
   if (full?.payload?.worker_id) await deleteWorker(full.payload.worker_id);
+}
+
+/**
+ * Owner approved an invite (FR-28): create the account, mint and email the
+ * one-time link server-side. The stored result never carries token material.
+ */
+async function runApprovedInviteAction(current: ApprovalDto): Promise<ApprovalDto | null> {
+  const result = await runApprovedInvite(current.id);
+  if (!result.ok) {
+    await query("UPDATE approvals SET status = 'failed', error = $2 WHERE id = $1", [
+      current.id,
+      result.error,
+    ]);
+    return getApprovalRow(current.id);
+  }
+  const { ok: _ok, ...safe } = result;
+  await query(`UPDATE approvals SET status = 'executed', result = $2::jsonb WHERE id = $1`, [
+    current.id,
+    JSON.stringify(scrubValue(safe)),
+  ]);
+  return getApprovalRow(current.id);
 }
 
 /** Worker job: expire stale pending approvals (PRD: links expire). */

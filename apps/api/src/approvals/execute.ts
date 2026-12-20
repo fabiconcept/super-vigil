@@ -4,6 +4,7 @@ import { config } from "../config.js";
 import { queryOne } from "../db.js";
 import { getServer } from "../mcp/registry.js";
 import { mcpRuntime } from "../mcp/runtime.js";
+import { completeOnboardingTask } from "../onboarding/checklist.js";
 
 export interface McpActionInput {
   server: string;
@@ -44,6 +45,8 @@ export async function executeMcpAction(input: McpActionInput): Promise<unknown> 
     threadId: input.threadId ?? null,
     detail: input.approvalId ? `approval:${input.approvalId}` : undefined,
   });
+  // FR-29: one real platform lookup completes the starter task.
+  void completeOnboardingTask(input.onBehalfOf, "platform_task");
 
   return scrubValue(result);
 }

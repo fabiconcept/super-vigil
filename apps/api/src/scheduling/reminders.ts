@@ -2,6 +2,7 @@ import { audit } from "../audit.js";
 import { sendEmail } from "../email.js";
 import { query, queryOne } from "../db.js";
 import { notify, notifyAdmins } from "../notifications.js";
+import { completeOnboardingTask } from "../onboarding/checklist.js";
 
 /** Reminders due in the same tick for one user are delivered together. */
 export const BATCH_WINDOW_MIN = 15;
@@ -125,6 +126,8 @@ export async function createReminder(input: CreateReminderInput): Promise<Remind
     result: "ok",
     threadId: input.threadId ?? null,
   });
+  // FR-29: creating a real reminder is a starter task completing itself.
+  void completeOnboardingTask(input.userId, "create_reminder");
   return reminder;
 }
 

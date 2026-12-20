@@ -3,6 +3,7 @@ import { requireIdentity } from "../auth.js";
 import { audit } from "../audit.js";
 import { query } from "../db.js";
 import { healthCheck, listServers, syncServerTools } from "../mcp/registry.js";
+import { generateGuide } from "../mcp/guides.js";
 
 export async function mcpRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/mcp/servers", async (req) => {
@@ -80,6 +81,24 @@ export async function mcpRoutes(app: FastifyInstance): Promise<void> {
   app.post<{ Params: { name: string } }>("/api/mcp/servers/:name/health", async (req) => {
     requireIdentity(req);
     const result = await healthCheck(req.params.name);
+    return result;
+  });
+
+  /** Generates the plain-language usage guide for a server (FR-9 / T4.3). */
+  app.post<{ Params: { name: string } }>("/api/mcp/servers/:name/guide", async (req, reply) => {
+    const identity = requireIdentity(req);
+    if (identity.platformRole !== "admin") return reply.code(403).send({ error: "admins only" });
+    const result = await generateGuide(req.params.name);
+    if (!result) return reply.code(404).send({ error: "unknown server" });
+    await audit({
+      actorId: identity.userId,
+      actorName: identity.name,
+      action: "mcp.guide.generate",
+      targetType: "mcp_server",
+      targetId: req.params.name,
+      result: "ok",
+      detail: result.source,
+    });
     return result;
   });
 

@@ -134,6 +134,9 @@ export interface McpServerDto {
   failure_count: number;
   last_health_at: string | null;
   last_error: string | null;
+  /** Plain-language usage guide for the team (FR-9). */
+  usage_guide?: string | null;
+  guide_generated_at?: string | null;
   tools?: McpToolDto[];
 }
 

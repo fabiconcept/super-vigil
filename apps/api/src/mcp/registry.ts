@@ -17,6 +17,8 @@ interface ServerRow {
   failure_count: number;
   last_health_at: Date | null;
   last_error: string | null;
+  usage_guide: string | null;
+  guide_generated_at: Date | null;
 }
 
 function toSpec(row: ServerRow): ServerSpec {
@@ -48,7 +50,8 @@ export function inferRisk(toolName: string): { tier: Tier; kind: McpToolDto["ris
 export async function listServers(withTools = true): Promise<McpServerDto[]> {
   const { rows } = await query<ServerRow>(
     `SELECT name, display_name, description, version, owner, status, transport,
-            command, args, env_keys, url, failure_count, last_health_at, last_error
+            command, args, env_keys, url, failure_count, last_health_at, last_error,
+            usage_guide, guide_generated_at
        FROM mcp_servers ORDER BY name`,
   );
   if (!withTools) return rows.map(stripRow);
@@ -78,6 +81,10 @@ function stripRow(row: ServerRow): McpServerDto {
     failure_count: row.failure_count,
     last_health_at: row.last_health_at ? new Date(row.last_health_at).toISOString() : null,
     last_error: row.last_error,
+    usage_guide: row.usage_guide,
+    guide_generated_at: row.guide_generated_at
+      ? new Date(row.guide_generated_at).toISOString()
+      : null,
   };
 }
 
