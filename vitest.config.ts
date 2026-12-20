@@ -14,5 +14,8 @@ export default defineConfig({
       "apps/console/src/**/*.test.{ts,tsx}",
     ],
     environment: "node",
+    // All suites share one local test database; run files one at a time so
+    // fixtures and cleanup never race each other.
+    fileParallelism: false,
   },
 });

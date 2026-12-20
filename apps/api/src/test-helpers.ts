@@ -20,6 +20,18 @@ export async function purgeTestUsersById(ids: string[]): Promise<void> {
   await query(`DELETE FROM audit_log WHERE actor_id = ANY($1::uuid[])`, [ids]);
   await query(`DELETE FROM deliveries WHERE user_id = ANY($1::uuid[])`, [ids]);
   await query(`DELETE FROM usage WHERE user_id = ANY($1::uuid[])`, [ids]);
+  // invites reference approvals (approval_id) and users (SET NULL) — clear
+  // every invite tied to these users or their approvals before both go.
+  await query(
+    `DELETE FROM invites
+      WHERE user_id = ANY($1::uuid[])
+         OR created_by = ANY($1::uuid[])
+         OR approval_id IN (
+              SELECT id FROM approvals
+               WHERE requester_id = ANY($1::uuid[]) OR approver_id = ANY($1::uuid[])
+            )`,
+    [ids],
+  );
   // workers first: they reference approvals (schedule_id SET NULL on delete).
   await query(
     `DELETE FROM workers WHERE created_by = ANY($1::uuid[]) OR owner_id = ANY($1::uuid[])`,
