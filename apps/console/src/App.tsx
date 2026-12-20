@@ -14,11 +14,13 @@ import { Audit } from "./views/Audit";
 import { SettingsView } from "./views/SettingsView";
 import { Memory } from "./views/Memory";
 import { Reminders } from "./views/Reminders";
+import { Onboarding } from "./views/Onboarding";
 
 const VALID_VIEWS: View[] = [
   "chat",
   "memory",
   "reminders",
+  "onboarding",
   "approvals",
   "incidents",
   "jobs",
@@ -50,10 +52,34 @@ export default function App() {
       window.history.replaceState({}, "", "/");
       window.location.hash = id ? `/approvals/${id}` : "/approvals";
     }
-    void fetchMe().then((u) => {
-      setUser(u);
-      setChecking(false);
-    });
+    // One-time invite links arrive at /invite?token=… (FR-28).
+    if (window.location.pathname.startsWith("/invite")) {
+      const token = new URLSearchParams(window.location.search).get("token");
+      window.history.replaceState({}, "", "/");
+      if (token) sessionStorage.setItem("invite_token", token);
+    }
+    void fetchMe()
+      .then(async (u) => {
+        if (!u) {
+          const inviteToken = sessionStorage.getItem("invite_token");
+          if (inviteToken) {
+            try {
+              const r = await post<{ user: Identity }>("/api/auth/invite/accept", {
+                token: inviteToken,
+              });
+              sessionStorage.removeItem("invite_token");
+              setUser(r.user);
+              setChecking(false);
+              return;
+            } catch {
+              sessionStorage.removeItem("invite_token");
+            }
+          }
+        }
+        setUser(u);
+        setChecking(false);
+      })
+      .catch(() => setChecking(false));
     const onHash = () => setRoute(parseHash());
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
@@ -86,6 +112,7 @@ export default function App() {
       {view === "chat" && <Chat user={user} />}
       {view === "memory" && <Memory user={user} />}
       {view === "reminders" && <Reminders />}
+      {view === "onboarding" && <Onboarding user={user} />}
       {view === "approvals" && <Approvals focusId={route.param} onNavigate={(id) => navigate("approvals", id)} />}
       {view === "incidents" && <Incidents />}
       {view === "jobs" && <Jobs user={user} />}

@@ -39,6 +39,19 @@ export function Registry({ user }: { user: Identity }) {
     }
   };
 
+  const generateGuide = async (name: string) => {
+    setBusy(name + "guide");
+    setError(null);
+    try {
+      await post(`/api/mcp/servers/${encodeURIComponent(name)}/guide`);
+      load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
   if (error) return <div className="p-6"><ErrorNote>{error}</ErrorNote></div>;
   if (!servers) return <div className="p-6"><Spinner /></div>;
   if (servers.length === 0)
@@ -90,6 +103,14 @@ export function Registry({ user }: { user: Identity }) {
             <div className="flex gap-1.5">
               <Btn
                 className="!px-2 !py-1 !text-xs"
+                tone="zinc"
+                disabled={busy !== null || !isAdmin}
+                onClick={() => void generateGuide(server.name)}
+              >
+                {busy === server.name + "guide" ? "…" : server.usage_guide ? "Regenerate guide" : "Generate guide"}
+              </Btn>
+              <Btn
+                className="!px-2 !py-1 !text-xs"
                 disabled={busy !== null || !isAdmin}
                 onClick={() => void act(server.name, "health")}
               >
@@ -105,6 +126,17 @@ export function Registry({ user }: { user: Identity }) {
               </Btn>
             </div>
           </div>
+
+          {server.usage_guide && (
+            <details className="border-b border-zinc-800/60 px-4 py-2">
+              <summary className="cursor-pointer text-xs text-zinc-500 hover:text-zinc-300">
+                Usage guide (shown to the team)
+              </summary>
+              <pre className="mt-2 whitespace-pre-wrap font-sans text-xs leading-relaxed text-zinc-400">
+                {server.usage_guide}
+              </pre>
+            </details>
+          )}
 
           <table className="w-full text-left text-xs">
             <thead className="text-[11px] uppercase tracking-wide text-zinc-600">
