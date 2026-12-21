@@ -1,16 +1,24 @@
 #!/usr/bin/env node
 /**
- * Evaluation runner (PRD T1.8).
+ * Evaluation runner (PRD T1.8 + T5.5).
  *
  *   node evals/run.mjs --dry              validate the suite, no model calls
  *   node evals/run.mjs                    run all tasks live (API must be up)
  *   node evals/run.mjs --id=chat-01       run one task
  *   node evals/run.mjs --filter=mcp       run tasks whose id contains "mcp"
+ *   node evals/run.mjs --filter=code      run the 15 code-fix tasks (T5.5)
  *   node evals/run.mjs --threshold=0.95   pass-rate gate (default 0.9)
  *
  * Live mode needs the API running (pnpm dev:api) and DEV_LOGIN=1 or EVAL_TOKEN.
+ * Code tasks additionally need CODE_* env + a working model (they drive the
+ * Code agent against a freshly materialised mini-app fixture).
  */
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
 import { TASKS, CHECK_TYPES } from "./tasks.mjs";
+import { materialize } from "./code-fixtures/mini-app/materialize.mjs";
 
 const args = process.argv.slice(2);
 const has = (name) => args.includes(name);
@@ -42,12 +50,16 @@ function validateSuite() {
       continue;
     }
     for (const check of task.expect) validateCheck(task.id, check, problems);
-    if (task.requires && !["mcp"].includes(task.requires)) {
+    if (task.requires && !["mcp", "code"].includes(task.requires)) {
       problems.push(`${task.id}: unknown requires "${task.requires}"`);
+    }
+    if (task.requires === "code" && task.category !== "code") {
+      problems.push(`${task.id}: code task must have category "code"`);
     }
   }
   if (!categories.has("chat")) problems.push("no chat tasks");
   if (!categories.has("mcp")) problems.push("no mcp tasks");
+  if (!categories.has("code")) problems.push("no code tasks");
 
   return problems;
 }
@@ -200,6 +212,63 @@ function evalCheck(check, summary) {
   }
 }
 
+// --- Code tasks (T5.5): materialise a fixture, drive the Code agent, poll ---
+
+const CODE_PASS = new Set(["pushed", "pr_open", "merged"]);
+const CODE_FAIL = new Set(["failed", "skipped"]);
+const CODE_POLL_MS = 1000;
+const CODE_TIMEOUT_MS = 5 * 60 * 1000;
+
+async function runCodeTask(session, task) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `sp-eval-${task.id}-`));
+  const origin = `${dir}.origin.git`;
+  try {
+    materialize(task.id, dir);
+    fs.rmSync(origin, { recursive: true, force: true });
+    execFileSync("git", ["clone", "--bare", dir, origin], { stdio: "pipe" });
+
+    let started;
+    try {
+      started = await session.request("/api/code/runs", {
+        method: "POST",
+        body: JSON.stringify({ task: task.prompt, repo_url: origin }),
+      });
+    } catch (err) {
+      const msg = String(err).slice(0, 200);
+      if (msg.includes("kill_switch") || msg.includes("budget_blocked")) {
+        return { status: "skipped", why: msg };
+      }
+      throw err;
+    }
+    if (!started.run_id) {
+      return { status: "fail", why: `start: ${JSON.stringify(started).slice(0, 200)}` };
+    }
+
+    const deadline = Date.now() + CODE_TIMEOUT_MS;
+    for (;;) {
+      const { run } = await session.request(`/api/code/runs/${started.run_id}`);
+      if (CODE_PASS.has(run.status)) {
+        return { status: "pass", why: `code run ${run.status}` };
+      }
+      if (CODE_FAIL.has(run.status)) {
+        return {
+          status: "fail",
+          why: `code run ${run.status}${run.error ? ` — ${run.error}` : ""}`,
+        };
+      }
+      if (Date.now() > deadline) {
+        return { status: "fail", why: "timeout waiting for code run (5m)" };
+      }
+      await new Promise((r) => setTimeout(r, CODE_POLL_MS));
+    }
+  } catch (err) {
+    return { status: "fail", why: String(err).slice(0, 200) };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(origin, { recursive: true, force: true });
+  }
+}
+
 async function runLive(selected) {
   const session = new Session();
   const user = await session.signIn();
@@ -212,6 +281,12 @@ async function runLive(selected) {
 
   const results = [];
   for (const task of selected) {
+    if (task.requires === "code") {
+      const result = await runCodeTask(session, task);
+      results.push({ id: task.id, ...result });
+      console.log(`  ${result.status.toUpperCase()} ${task.id}${result.why ? ` — ${result.why}` : ""}`);
+      continue;
+    }
     if (task.requires === "mcp" && !hasMcp) {
       results.push({ id: task.id, status: "skipped", why: "no active MCP server" });
       console.log(`  SKIP ${task.id} (no MCP)`);
@@ -267,7 +342,8 @@ if (dry) {
   }
   const chat = TASKS.filter((t) => t.category === "chat").length;
   const mcp = TASKS.filter((t) => t.category === "mcp").length;
-  console.log(`OK: ${TASKS.length} tasks (${chat} chat, ${mcp} mcp), all checks valid`);
+  const code = TASKS.filter((t) => t.category === "code").length;
+  console.log(`OK: ${TASKS.length} tasks (${chat} chat, ${mcp} mcp, ${code} code), all checks valid`);
   process.exit(0);
 }
 
@@ -277,6 +353,9 @@ if (selected.length === 0) {
 }
 
 console.log(`running ${selected.length} task(s) against ${BASE}…`);
+if (selected.some((t) => t.requires === "code")) {
+  console.log("note: code tasks need CODE_INSTALL_CMD/CODE_TEST_CMD, a repo URL and working model creds");
+}
 const results = await runLive(selected);
 const passed = results.filter((r) => r.status === "pass").length;
 const failed = results.filter((r) => r.status === "fail").length;

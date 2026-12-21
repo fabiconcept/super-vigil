@@ -18,6 +18,8 @@ import { reminderRoutes } from "./routes/reminders.js";
 import { workerRoutes } from "./routes/workers.js";
 import { webhookRoutes } from "./routes/webhooks.js";
 import { onboardingRoutes } from "./routes/onboarding.js";
+import { codeRoutes } from "./routes/code.js";
+import { sweepStaleCodeRuns } from "./code/agent.js";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -97,6 +99,17 @@ export async function buildApp() {
   await app.register(workerRoutes);
   await app.register(webhookRoutes);
   await app.register(onboardingRoutes);
+  await app.register(codeRoutes);
+
+  // Code runs interrupted by a restart are failed on boot (T5.2).
+  app.addHook("onReady", async () => {
+    try {
+      const n = await sweepStaleCodeRuns();
+      if (n > 0) app.log.warn(`code: failed ${n} stale run(s) from a previous boot`);
+    } catch (err) {
+      app.log.error({ err }, "code: stale-run sweep failed");
+    }
+  });
 
   // Serve the built ops console (production). In development the Vite
   // dev server runs separately on :5173.

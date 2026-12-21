@@ -16,6 +16,7 @@ import { config } from "../config.js";
 import { executeMcpAction, requesterPlatformId } from "./execute.js";
 import { activateWorker, deleteWorker } from "../scheduling/workers.js";
 import { revokeInviteForApproval, runApprovedInvite } from "../onboarding/invites.js";
+import { performMerge } from "../code/perform.js";
 
 export interface CreateApprovalInput {
   requester: Identity;
@@ -305,6 +306,9 @@ export async function decideApproval(
   if (decision === "rejected" && current.action_type === "user.invite") {
     await revokeInviteForApproval(id);
   }
+  if (decision === "approved" && current.action_type === "git.merge") {
+    approval = await runApprovedMerge(current, identity);
+  }
 
   await notify({
     userId: current.requester_id,
@@ -403,6 +407,45 @@ async function rejectWorkerProposal(approvalId: string): Promise<void> {
     [approvalId],
   );
   if (full?.payload?.worker_id) await deleteWorker(full.payload.worker_id);
+}
+
+/**
+ * Owner approved a merge (tier 4, T5.3): performMerge re-checks the kill
+ * switch and the run state at execution time — approval never bypasses them.
+ */
+async function runApprovedMerge(
+  current: ApprovalDto,
+  approver: Identity,
+): Promise<ApprovalDto | null> {
+  const full = await queryOne<{ payload: { run_id?: string } | null }>(
+    "SELECT payload FROM approvals WHERE id = $1",
+    [current.id],
+  );
+  const runId = full?.payload?.run_id;
+  if (!runId) {
+    await query("UPDATE approvals SET status = 'failed', error = $2 WHERE id = $1", [
+      current.id,
+      "malformed payload",
+    ]);
+    return getApprovalRow(current.id);
+  }
+  const res = await performMerge(
+    runId,
+    { userId: approver.userId, name: approver.name },
+    "approval",
+  );
+  if (!res.ok) {
+    await query("UPDATE approvals SET status = 'failed', error = $2 WHERE id = $1", [
+      current.id,
+      res.error,
+    ]);
+    return getApprovalRow(current.id);
+  }
+  await query(`UPDATE approvals SET status = 'executed', result = $2::jsonb WHERE id = $1`, [
+    current.id,
+    JSON.stringify(scrubValue({ run_id: runId, merged_via: res.merged_via })),
+  ]);
+  return getApprovalRow(current.id);
 }
 
 /**

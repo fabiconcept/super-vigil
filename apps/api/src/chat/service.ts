@@ -28,6 +28,10 @@ import {
 } from "../scheduling/reminders.js";
 import { handleCreateWorker } from "../routes/workers.js";
 import { handleInviteMember } from "../routes/onboarding.js";
+import { startCodeRun, getCodeRun } from "../code/agent.js";
+import { requestMerge } from "../code/merge.js";
+import { startRevertRun } from "../code/revert.js";
+import { releaseNotes } from "../code/notes.js";
 import {
   completeOnboardingTask,
   getOnboardingStatus,
@@ -384,6 +388,152 @@ async function buildTools(
             message:
               "Invite prepared. Nothing was created yet — it waits for the owner's approval (tier 3). " +
               "Tell them it is in the Approvals inbox; once approved, the sign-in link is emailed directly.",
+          };
+        }),
+    });
+
+    tools["code_task"] = tool({
+      description:
+        "Ask the Code agent to make a code change (fix a bug, small feature, test). It works in an isolated sandbox: " +
+        "understands the code, changes it, adds or updates a test, verifies the suite, commits on a feature branch and " +
+        "opens a PR with a plain-language summary. It never pushes to main. Returns a run id — follow up with code_status.",
+      inputSchema: jsonSchema({
+        type: "object",
+        properties: {
+          task: {
+            type: "string",
+            description:
+              "What to change, in plain language: the problem, where it lives if known, and what 'done' looks like",
+          },
+        },
+        required: ["task"],
+      }),
+      execute: async (args) =>
+        runBuiltin("code_task", args, async () => {
+          const result = await startCodeRun({ task: args.task, requester: identity });
+          if ("error" in result) return { status: "error", message: result.error };
+          return {
+            status: "queued",
+            run_id: result.run_id,
+            message:
+              "Code run started in the sandbox. It takes a few minutes: understand → change → test → commit → PR. " +
+              "Use code_status to check on it; the PR link arrives as a notification when it is open.",
+          };
+        }),
+    });
+
+    tools["code_status"] = tool({
+      description:
+        "Status of a Code agent run started with code_task: lifecycle, branch, PR link, test result, diff size and the plain-language summary.",
+      inputSchema: jsonSchema({
+        type: "object",
+        properties: {
+          run_id: { type: "string", description: "The run id returned by code_task" },
+        },
+        required: ["run_id"],
+      }),
+      execute: async (args) =>
+        runBuiltin("code_status", args, async () => {
+          const run = await getCodeRun(args.run_id);
+          if (!run) return { status: "error", message: "unknown run_id" };
+          return {
+            status: run.status,
+            run_id: run.id,
+            branch: run.branch,
+            pr_url: run.pr_url,
+            tests_passed: run.tests_passed,
+            risk: run.risk,
+            protected_paths: run.protected_paths,
+            diff: { files: run.diff_files, added: run.diff_added, deleted: run.diff_deleted },
+            summary: { what: run.summary_what, why: run.summary_why, undo: run.summary_undo },
+            error: run.error,
+          };
+        }),
+    });
+
+    tools["git_merge"] = tool({
+      description:
+        "Merge a finished Code run's branch/PR (T5.3). Merges immediately when the owner's auto-merge " +
+        "toggle is on and every low-risk condition holds; otherwise it opens a tier-4 owner approval with a " +
+        "plain-language preview. Never merges while the kill switch is on.",
+      inputSchema: jsonSchema({
+        type: "object",
+        properties: {
+          run_id: { type: "string", description: "The run id from code_task" },
+        },
+        required: ["run_id"],
+      }),
+      execute: async (args) =>
+        runBuiltin("git_merge", args, async () => {
+          const result = await requestMerge(args.run_id, identity);
+          if ("error" in result) {
+            return {
+              status: "error",
+              message: result.error,
+              reasons: result.reasons ?? [],
+            };
+          }
+          if ("merged" in result) {
+            return { status: "merged", message: "Merged into the base branch." };
+          }
+          return {
+            status: "pending_approval",
+            approval_id: result.approval_id,
+            reasons: result.reasons,
+            message:
+              "Auto-merge conditions do not hold — sent to the owner as a tier-4 approval with the diff preview.",
+          };
+        }),
+    });
+
+    tools["git_revert"] = tool({
+      description:
+        "Undo a merged code run (T5.4). Reverts it on a new revert/* branch (or opens a revert PR on GitHub), " +
+        "re-runs the tests, then pushes — the undo itself lands through git_merge like any change. " +
+        "Only merged runs can be reverted.",
+      inputSchema: jsonSchema({
+        type: "object",
+        properties: {
+          run_id: { type: "string", description: "The merged run id to undo" },
+        },
+        required: ["run_id"],
+      }),
+      execute: async (args) =>
+        runBuiltin("git_revert", args, async () => {
+          const result = await startRevertRun(args.run_id, identity);
+          if ("error" in result) return { status: "error", message: result.error };
+          return {
+            status: "queued",
+            run_id: result.run_id,
+            message:
+              "Revert started: revert branch → tests → push (or a revert PR on GitHub). " +
+              "Use code_status to follow it; land it with git_merge.",
+          };
+        }),
+    });
+
+    tools["release_notes"] = tool({
+      description:
+        "Plain-language release notes: what merged since the last tag (or the last 30 days), " +
+        "with why, risk, PR and who asked (T5.4).",
+      inputSchema: jsonSchema({
+        type: "object",
+        properties: {
+          since: {
+            type: "string",
+            description: "Optional ISO date to start from instead of the last tag",
+          },
+        },
+      }),
+      execute: async (args) =>
+        runBuiltin("release_notes", args, async () => {
+          const result = await releaseNotes({ since: args.since });
+          if ("error" in result) return { status: "error", message: result.error };
+          return {
+            status: "ok",
+            notes: result.notes,
+            count: result.count,
+            since_tag: result.since_tag,
           };
         }),
     });

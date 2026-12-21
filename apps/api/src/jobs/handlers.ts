@@ -7,6 +7,7 @@ import { maybeCompact } from "../chat/compaction.js";
 import { reminderTick } from "../scheduling/reminders.js";
 import { retryFailedDeliveries } from "../email.js";
 import { runReportJob, workerRun } from "../scheduling/workers.js";
+import { startDepsUpdate } from "../code/deps.js";
 
 export interface JobPayload {
   interval_minutes?: number;
@@ -211,6 +212,12 @@ const weeklySummary = (_job: JobRow): Promise<string> => runReportJob("weekly");
 const watcher = (_job: JobRow): Promise<string> =>
   Promise.resolve("watcher idle: log ingestion arrives in Phase 6");
 
+/** T5.6: weekly dependency refresh → one reviewable PR (FR-15). */
+async function depUpdate(_job: JobRow): Promise<string> {
+  const result = await startDepsUpdate();
+  return "error" in result ? `skipped: ${result.error}` : `queued: ${result.run_id}`;
+}
+
 export const HANDLERS: Record<string, JobHandler> = {
   budget_alert: budgetAlert,
   approval_expire: approvalExpire,
@@ -223,6 +230,7 @@ export const HANDLERS: Record<string, JobHandler> = {
   digest: weeklySummary,
   worker: workerHandler,
   watcher,
+  dep_update: depUpdate,
 };
 
 /** System jobs the worker keeps alive on every boot. */
@@ -238,6 +246,7 @@ export const SYSTEM_JOBS: Array<{
   { kind: "librarian", name: "librarian nightly", intervalMinutes: 1440 },
   { kind: "reminder", name: "reminder sweep", intervalMinutes: 1 },
   { kind: "delivery_retry", name: "email retries", intervalMinutes: 5 },
+  { kind: "dep_update", name: "weekly dependency PR", intervalMinutes: 10080 },
 ];
 
 /**

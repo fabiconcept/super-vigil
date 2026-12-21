@@ -46,8 +46,15 @@ export interface BudgetSettings {
   alert_percents: number[];
 }
 
+/** Freeze window: auto-merge is refused while now() is inside [start, end]. */
+export interface FreezeWindow {
+  start: string | null;
+  end: string | null;
+}
+
 export interface AutoMergeSettings {
   enabled: boolean;
+  freeze: FreezeWindow;
 }
 
 export interface SettingsDocs {

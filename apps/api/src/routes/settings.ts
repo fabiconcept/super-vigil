@@ -46,6 +46,19 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
             return reply.code(400).send({ error: "invalid approvals payload" });
           }
         }
+        if (key === "auto_merge") {
+          const next = value as SettingsDocs["auto_merge"];
+          const freezeOk =
+            next?.freeze === undefined ||
+            (typeof next.freeze === "object" &&
+              next.freeze !== null &&
+              (next.freeze.start === null || typeof next.freeze.start === "string") &&
+              (next.freeze.end === null || typeof next.freeze.end === "string"));
+          if (typeof next?.enabled !== "boolean" || !freezeOk) {
+            return reply.code(400).send({ error: "invalid auto_merge payload" });
+          }
+          if (next.freeze === undefined) next.freeze = { start: null, end: null };
+        }
         await updateSetting(key, value as never, identity.userId);
         await audit({
           actorId: identity.userId,

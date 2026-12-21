@@ -63,6 +63,34 @@ export function isProtectedPath(path: string): boolean {
   return PROTECTED_PATH_PATTERNS.some((re) => re.test(path));
 }
 
+/** PRD §8: the change must include a test to auto-merge. */
+const TEST_PATH_PATTERNS: RegExp[] = [
+  /\.(test|spec)\.[cm]?[jt]sx?$/i,
+  /(^|\/)tests?\//i,
+  /(^|\/)__tests__\//i,
+  /_test\.[a-z]+$/i,
+];
+
+export function hasTestFile(paths: string[]): boolean {
+  return paths.some((p) => TEST_PATH_PATTERNS.some((re) => re.test(p)));
+}
+
+/**
+ * True while now falls inside the freeze window. An incomplete window
+ * (missing start or end, or start after end) never freezes anything.
+ */
+export function isInFreezeWindow(
+  freeze: { start: string | null; end: string | null } | null | undefined,
+  now: Date = new Date(),
+): boolean {
+  if (!freeze?.start || !freeze.end) return false;
+  const start = Date.parse(freeze.start);
+  const end = Date.parse(freeze.end);
+  if (Number.isNaN(start) || Number.isNaN(end) || start > end) return false;
+  const t = now.getTime();
+  return t >= start && t <= end;
+}
+
 export function evaluateAutoMerge(input: AutoMergeInput): AutoMergeVerdict {
   const reasons: string[] = [];
   if (!input.ci_passed) reasons.push("CI has not passed");

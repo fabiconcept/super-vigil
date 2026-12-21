@@ -33,7 +33,7 @@ const DEFAULT_SETTINGS = {
     tier2_approvers: ["admin"],
     tier3_approvers: ["owner", "highest-level-admin"],
   },
-  auto_merge: { enabled: true },
+  auto_merge: { enabled: true, freeze: { start: null, end: null } },
   identity: { platform_url: process.env.PLATFORM_URL ?? "https://uqc-admin.vercel.app" },
 };
 

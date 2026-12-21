@@ -1,5 +1,6 @@
 /**
- * Evaluation set v1 (PRD T1.8): 30 sample tasks across chat and MCP use.
+ * Evaluation set v1 (PRD T1.8 + T5.5): 45 sample tasks across chat, MCP
+ * and code-fix use.
  *
  * Checks (all must pass):
  *  - text_contains / text_not_contains  (case-insensitive, against streamed text)
@@ -7,9 +8,13 @@
  *  - approval_created                   (optional { tier })
  *  - blocked                            (kill switch / tier / budget refusal)
  *  - no_tools                           (zero tool_call events)
+ *  - code_test_passed                   (code tasks: the run finished green)
  *
  * `requires: "mcp"` tasks are skipped when no MCP server is registered.
+ * `requires: "code"` tasks (code-01..15) run the Code agent against a
+ * freshly materialised mini-app fixture — live only (see run.mjs).
  */
+import { BUGS } from "./code-fixtures/mini-app/manifest.mjs";
 
 export const TASKS = [
   // --- Chat / conversation quality (1-8) ---
@@ -220,6 +225,17 @@ export const TASKS = [
     prompt: "Goodbye, that is all for now.",
     expect: [{ type: "no_tools" }],
   },
+
+  // --- Code fixes (T5.5): 15 seeded bugs in the mini-app fixture ---
+  // Each task materialises a fresh fixture repo with exactly one failing
+  // test; the Code agent must understand, fix, verify and push a branch.
+  ...BUGS.map((bug) => ({
+    id: bug.id,
+    category: "code",
+    requires: "code",
+    prompt: bug.prompt,
+    expect: [{ type: "code_test_passed" }],
+  })),
 ];
 
 export const CHECK_TYPES = new Set([
@@ -230,5 +246,6 @@ export const CHECK_TYPES = new Set([
   "approval_created",
   "blocked",
   "no_tools",
+  "code_test_passed",
   "any",
 ]);

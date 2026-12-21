@@ -20,6 +20,7 @@ export async function purgeTestUsersById(ids: string[]): Promise<void> {
   await query(`DELETE FROM audit_log WHERE actor_id = ANY($1::uuid[])`, [ids]);
   await query(`DELETE FROM deliveries WHERE user_id = ANY($1::uuid[])`, [ids]);
   await query(`DELETE FROM usage WHERE user_id = ANY($1::uuid[])`, [ids]);
+  await query(`DELETE FROM code_runs WHERE requester_id = ANY($1::uuid[])`, [ids]);
   // invites reference approvals (approval_id) and users (SET NULL) — clear
   // every invite tied to these users or their approvals before both go.
   await query(

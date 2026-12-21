@@ -30,4 +30,24 @@ export const config = {
   sessionTtlDays: 30,
   /** Truncate tool output handed to the model (bulky output → short result + archive ref). */
   toolResultMaxChars: 8000,
+  // --- Phase 5 (T5.1): code sandbox + GitHub identity ---
+  /** Repo the Code agent checks out (local path or URL). Empty → code runs refuse to start. */
+  codeRepoUrl: process.env.CODE_REPO_URL ?? "",
+  /** Branch/tag the sandbox checks out (commit SHAs are not supported). */
+  codeRepoRef: process.env.CODE_REPO_REF || "main",
+  /** OpenCode binary used as the code-agent engine inside the sandbox (T5.2). */
+  opencodeBin: process.env.OPENCODE_BIN ?? "opencode",
+  /** Per-command sandbox timeout in minutes (clones get their own fixed cap). */
+  sandboxTimeoutMin: Number(process.env.SANDBOX_TIMEOUT_MIN ?? 10),
+  /** Install/test commands the sandbox runs before and after the agent (whitespace-split). */
+  codeInstallCmd: process.env.CODE_INSTALL_CMD ?? "pnpm install --frozen-lockfile",
+  codeTestCmd: process.env.CODE_TEST_CMD ?? "pnpm test",
+  /** In-range dependency refresh for the weekly dep PR (T5.6; never --latest). */
+  depsUpdateCmd: process.env.CODE_UPDATE_CMD ?? "pnpm update",
+  /** GitHub App identity (FR-10: a bot that cannot push to main). */
+  githubAppId: process.env.GITHUB_APP_ID ?? "",
+  githubAppPrivateKey: (process.env.GITHUB_APP_PRIVATE_KEY ?? "").replace(/\\n/g, "\n"),
+  githubAppInstallationId: process.env.GITHUB_APP_INSTALLATION_ID ?? "",
+  /** Dev fallback PAT when no App is configured. Never used by tests. */
+  githubToken: process.env.GITHUB_TOKEN ?? "",
 } as const;
