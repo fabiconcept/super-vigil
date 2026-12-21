@@ -13,6 +13,7 @@ import {
   Brain,
   AlarmClock,
   UserPlus,
+  GitBranch,
 } from "lucide-react";
 import type { Identity } from "@ai/shared";
 import { api, post, timeAgo } from "../api";
@@ -23,6 +24,7 @@ export type View =
   | "memory"
   | "reminders"
   | "onboarding"
+  | "code"
   | "approvals"
   | "incidents"
   | "jobs"
@@ -36,6 +38,7 @@ const NAV: Array<{ id: View; label: string; icon: typeof MessageSquare; adminOnl
   { id: "memory", label: "Memory", icon: Brain },
   { id: "reminders", label: "Reminders", icon: AlarmClock },
   { id: "onboarding", label: "Onboarding", icon: UserPlus },
+  { id: "code", label: "Code", icon: GitBranch, adminOnly: true },
   { id: "approvals", label: "Approvals", icon: ShieldCheck },
   { id: "incidents", label: "Incidents", icon: AlertTriangle },
   { id: "jobs", label: "Jobs", icon: ListChecks, adminOnly: true },

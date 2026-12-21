@@ -15,12 +15,14 @@ import { SettingsView } from "./views/SettingsView";
 import { Memory } from "./views/Memory";
 import { Reminders } from "./views/Reminders";
 import { Onboarding } from "./views/Onboarding";
+import { Code } from "./views/Code";
 
 const VALID_VIEWS: View[] = [
   "chat",
   "memory",
   "reminders",
   "onboarding",
+  "code",
   "approvals",
   "incidents",
   "jobs",
@@ -113,6 +115,7 @@ export default function App() {
       {view === "memory" && <Memory user={user} />}
       {view === "reminders" && <Reminders />}
       {view === "onboarding" && <Onboarding user={user} />}
+      {view === "code" && <Code />}
       {view === "approvals" && <Approvals focusId={route.param} onNavigate={(id) => navigate("approvals", id)} />}
       {view === "incidents" && <Incidents />}
       {view === "jobs" && <Jobs user={user} />}

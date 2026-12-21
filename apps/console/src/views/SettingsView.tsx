@@ -229,7 +229,8 @@ function JsonSection({
     models: "Role → provider/model mapping with fallback (strong, mid, cheap).",
     budget: "Monthly limit, suggested category split, alert thresholds.",
     approvals: "Risk-level direction and who may approve tiers 2 and 3.",
-    auto_merge: "Auto-merge low-risk PRs (Phase 5; disabled until then).",
+    auto_merge:
+      "Merge low-risk PRs automatically (owner toggle + freeze window; PRD §8 conditions all must hold).",
   };
   return (
     <Section
