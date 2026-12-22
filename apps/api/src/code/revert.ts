@@ -91,7 +91,7 @@ export async function startRevertRun(
   );
   const runId = rows[0]!.id;
   void executeRevert(runId, originalId).catch((err) => {
-    void markRevertFailed(runId, String(err));
+    void markRevertFailed(runId, String(err)).catch(() => undefined);
   });
   return { run_id: runId, status: "queued" };
 }

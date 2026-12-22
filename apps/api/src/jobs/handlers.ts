@@ -8,6 +8,8 @@ import { reminderTick } from "../scheduling/reminders.js";
 import { retryFailedDeliveries } from "../email.js";
 import { runReportJob, workerRun } from "../scheduling/workers.js";
 import { startDepsUpdate } from "../code/deps.js";
+import { runIncidentDigest } from "../observability/digest.js";
+import { checkLiveDeploys } from "../observability/deploys.js";
 
 export interface JobPayload {
   interval_minutes?: number;
@@ -218,6 +220,16 @@ async function depUpdate(_job: JobRow): Promise<string> {
   return "error" in result ? `skipped: ${result.error}` : `queued: ${result.run_id}`;
 }
 
+/** T6.2: bundle minor incidents into one daily digest (FR-17). */
+async function incidentDigest(_job: JobRow): Promise<string> {
+  return runIncidentDigest();
+}
+
+/** T6.4: post-deploy health checks with auto-rollback (FR-20). */
+async function deployHealth(_job: JobRow): Promise<string> {
+  return checkLiveDeploys();
+}
+
 export const HANDLERS: Record<string, JobHandler> = {
   budget_alert: budgetAlert,
   approval_expire: approvalExpire,
@@ -231,6 +243,8 @@ export const HANDLERS: Record<string, JobHandler> = {
   worker: workerHandler,
   watcher,
   dep_update: depUpdate,
+  incident_digest: incidentDigest,
+  deploy_health: deployHealth,
 };
 
 /** System jobs the worker keeps alive on every boot. */
@@ -247,6 +261,8 @@ export const SYSTEM_JOBS: Array<{
   { kind: "reminder", name: "reminder sweep", intervalMinutes: 1 },
   { kind: "delivery_retry", name: "email retries", intervalMinutes: 5 },
   { kind: "dep_update", name: "weekly dependency PR", intervalMinutes: 10080 },
+  { kind: "incident_digest", name: "minor incident digest", intervalMinutes: 1440 },
+  { kind: "deploy_health", name: "post-deploy health check", intervalMinutes: 5 },
 ];
 
 /**

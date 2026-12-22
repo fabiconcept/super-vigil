@@ -19,7 +19,9 @@ import { workerRoutes } from "./routes/workers.js";
 import { webhookRoutes } from "./routes/webhooks.js";
 import { onboardingRoutes } from "./routes/onboarding.js";
 import { codeRoutes } from "./routes/code.js";
+import { observabilityRoutes } from "./routes/observability.js";
 import { sweepStaleCodeRuns } from "./code/agent.js";
+import { ingestEvent } from "./observability/ingest.js";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -79,7 +81,21 @@ export async function buildApp() {
   app.setErrorHandler((err, req, reply) => {
     const e = err as Error & { statusCode?: number };
     const status = e.statusCode ?? 500;
-    if (status >= 500) req.log.error(err);
+    if (status >= 500) {
+      req.log.error(err);
+      // FR-16: 5xx errors feed ingestion → grouping → alerts. Fire-and-forget;
+      // observability must never break the response.
+      void ingestEvent({
+        level: "error",
+        source: "api",
+        name: e.name,
+        message: `${status} ${req.method} ${req.url}: ${e.message || "internal_error"}`,
+        stack: e.stack,
+        route: `${req.method} ${req.url}`,
+        request_id: typeof req.id === "string" ? req.id : undefined,
+        context: { status },
+      });
+    }
     reply.code(status).send({ error: e.message || "internal_error" });
   });
 
@@ -100,6 +116,7 @@ export async function buildApp() {
   await app.register(webhookRoutes);
   await app.register(onboardingRoutes);
   await app.register(codeRoutes);
+  await app.register(observabilityRoutes);
 
   // Code runs interrupted by a restart are failed on boot (T5.2).
   app.addHook("onReady", async () => {

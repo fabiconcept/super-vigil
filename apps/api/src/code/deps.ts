@@ -36,16 +36,21 @@ async function failDeps(runId: string, error: string): Promise<void> {
       WHERE id = $1`,
     [runId, error.slice(0, 2000)],
   );
-  await audit({
-    actorId: null,
-    actorName: "code-agent",
-    action: "deps.update",
-    targetType: "code_run",
-    targetId: runId,
-    result: "error",
-    detail: error.slice(0, 500),
-  });
-  await notifyDeps(runId, "Dependency update failed", error.slice(0, 500), "error");
+  // Best-effort tail: must never reject (callers fire-and-forget this).
+  try {
+    await audit({
+      actorId: null,
+      actorName: "code-agent",
+      action: "deps.update",
+      targetType: "code_run",
+      targetId: runId,
+      result: "error",
+      detail: error.slice(0, 500),
+    });
+    await notifyDeps(runId, "Dependency update failed", error.slice(0, 500), "error");
+  } catch {
+    // observability/notify failure must not mask the original error
+  }
 }
 
 /** Queue the weekly dependency refresh (idempotent: one open deps run max). */
@@ -69,7 +74,7 @@ export async function startDepsUpdate(opts: { repoUrl?: string } = {}): Promise<
   );
   const runId = rows[0]!.id;
   void executeDepsUpdate(runId, { repoUrl }).catch((err) => {
-    void failDeps(runId, String(err));
+    void failDeps(runId, String(err)).catch(() => undefined);
   });
   return { run_id: runId, status: "queued" };
 }
@@ -138,11 +143,6 @@ export async function executeDepsUpdate(
     );
 
     if (evidence.skipped) {
-      await query(
-        `UPDATE code_runs SET status = 'skipped', error = NULL, finished_at = now(), updated_at = now()
-          WHERE id = $1`,
-        [runId],
-      );
       await audit({
         actorId: null,
         actorName: "code-agent",
@@ -152,6 +152,11 @@ export async function executeDepsUpdate(
         result: "ok",
         detail: "no dependency changes due",
       });
+      await query(
+        `UPDATE code_runs SET status = 'skipped', error = NULL, finished_at = now(), updated_at = now()
+          WHERE id = $1`,
+        [runId],
+      );
       return;
     }
 
@@ -187,6 +192,25 @@ export async function executeDepsUpdate(
       status = "pr_open";
     }
 
+    // Audit + notify BEFORE the terminal status flip: consumers (tests,
+    // console) treat a terminal status as "run finished", so nothing may
+    // still be in flight against the pool after that point.
+    await audit({
+      actorId: null,
+      actorName: "code-agent",
+      action: "deps.update",
+      targetType: "code_run",
+      targetId: runId,
+      inputs: { branch: evidence.branch, files: evidence.stat?.files ?? 0 },
+      result: "ok",
+      detail: prUrl ?? evidence.branch ?? undefined,
+    });
+    await notifyDeps(
+      runId,
+      "Weekly dependency update ready",
+      prUrl ? `PR opened: ${prUrl}` : `Branch pushed: ${evidence.branch} — review and merge.`,
+      "info",
+    );
     await query(
       `UPDATE code_runs
           SET status = $2, branch = $3, commit_sha = $4, pr_number = $5, pr_url = $6,
@@ -210,22 +234,6 @@ export async function executeDepsUpdate(
         evidence.stat?.deleted ?? 0,
         JSON.stringify(evidence.stat?.paths ?? []),
       ],
-    );
-    await audit({
-      actorId: null,
-      actorName: "code-agent",
-      action: "deps.update",
-      targetType: "code_run",
-      targetId: runId,
-      inputs: { branch: evidence.branch, files: evidence.stat?.files ?? 0 },
-      result: "ok",
-      detail: prUrl ?? evidence.branch ?? undefined,
-    });
-    await notifyDeps(
-      runId,
-      "Weekly dependency update ready",
-      prUrl ? `PR opened: ${prUrl}` : `Branch pushed: ${evidence.branch} — review and merge.`,
-      "info",
     );
     await tryAutoMerge(runId);
   } catch (err) {

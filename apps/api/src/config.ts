@@ -50,4 +50,14 @@ export const config = {
   githubAppInstallationId: process.env.GITHUB_APP_INSTALLATION_ID ?? "",
   /** Dev fallback PAT when no App is configured. Never used by tests. */
   githubToken: process.env.GITHUB_TOKEN ?? "",
+  // --- Phase 6 (T6.1–T6.4): observability ---
+  /**
+   * Shared secret for POST /api/ingest/errors (services report their own
+   * errors). Unset → only admin sessions may ingest (dev/tests).
+   */
+  ingestToken: process.env.INGEST_TOKEN ?? "",
+  /** Optional control endpoint for the restart mitigation rung (FR-18). */
+  restartWebhookUrl: process.env.RESTART_WEBHOOK_URL ?? "",
+  /** Optional endpoint that performs deploy rollback (FR-19/FR-20). */
+  deployRollbackUrl: process.env.DEPLOY_ROLLBACK_URL ?? "",
 } as const;

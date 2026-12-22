@@ -59,7 +59,11 @@ export async function codeRoutes(app: FastifyInstance): Promise<void> {
     const result = await startCodeRun({ task, repoUrl, requester: identity });
     if ("error" in result) {
       const code =
-        result.error === "kill_switch" ? 403 : result.error === "task_required" ? 400 : 409;
+        result.error === "kill_switch" || result.error === "flag_off"
+          ? 403
+          : result.error === "task_required"
+            ? 400
+            : 409;
       return reply.code(code).send({ error: result.error });
     }
     return reply.code(202).send(result);

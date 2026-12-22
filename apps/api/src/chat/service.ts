@@ -33,6 +33,12 @@ import { requestMerge } from "../code/merge.js";
 import { startRevertRun } from "../code/revert.js";
 import { releaseNotes } from "../code/notes.js";
 import {
+  getIncident,
+  incidentLogs,
+  listIncidents,
+} from "../observability/incidents.js";
+import { circuitOpen } from "../observability/fix.js";
+import {
   completeOnboardingTask,
   getOnboardingStatus,
   onboardingContext,
@@ -534,6 +540,62 @@ async function buildTools(
             notes: result.notes,
             count: result.count,
             since_tag: result.since_tag,
+          };
+        }),
+    });
+
+    tools["list_incidents"] = tool({
+      description:
+        "Platform incidents (errors grouped by fingerprint) with severity, status and occurrence counts. " +
+        "Pass incident_id for the full detail: timeline, circuit-breaker state and recent raw events. " +
+        "Read-only — acknowledge/resolve/mitigate happen in the console.",
+      inputSchema: jsonSchema({
+        type: "object",
+        properties: {
+          incident_id: { type: "string", description: "Optional incident id for full detail" },
+          status: {
+            type: "string",
+            description: "Filter: open | mitigating | fixing | resolved | closed | all",
+          },
+        },
+      }),
+      execute: async (args) =>
+        runBuiltin("list_incidents", args, async () => {
+          if (args.incident_id) {
+            const incident = await getIncident(args.incident_id);
+            if (!incident) return { status: "error", message: "unknown incident_id" };
+            const logs = await incidentLogs(incident.id, 20);
+            const open = await circuitOpen(incident.id);
+            return {
+              status: "ok",
+              incident,
+              circuit_open: open,
+              recent_events: logs.map((l) => ({
+                ts: l.ts,
+                level: l.level,
+                source: l.source,
+                message: l.message,
+              })),
+            };
+          }
+          const rows = await listIncidents({
+            status: typeof args.status === "string" ? args.status : undefined,
+            limit: 20,
+          });
+          return {
+            status: "ok",
+            incidents: rows.map((i) => ({
+              id: i.id,
+              title: i.title,
+              severity: i.severity,
+              status: i.status,
+              source: i.source,
+              occurrences: i.occurrences,
+              fingerprint: i.fingerprint,
+              last_seen_at: i.last_seen_at,
+              pr_url: i.pr_url,
+              fix_attempts: i.fix_attempts,
+            })),
           };
         }),
     });

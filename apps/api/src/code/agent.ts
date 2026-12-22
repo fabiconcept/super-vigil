@@ -23,6 +23,7 @@ import {
 } from "./opencode.js";
 import { createPullRequest, isConfigured, parseGitHubRepo } from "./github.js";
 import { tryAutoMerge } from "./perform.js";
+import { onFixRunFinished } from "../observability/incidents.js";
 import type { ModelEndpoint } from "@ai/shared";
 
 /**
@@ -70,6 +71,8 @@ export interface StartCodeRunInput {
   /** Overrides config.codeRepoUrl (tests, fixtures). */
   repoUrl?: string;
   ref?: string;
+  /** Incident this run is fixing (T6.4 fix-PR handoff / circuit breaker). */
+  incidentId?: string;
 }
 
 export type StartCodeRunResult = { run_id: string; status: "queued" } | { error: string };
@@ -83,6 +86,9 @@ const MAX_TEST_OUTPUT = 4000;
  */
 export async function startCodeRun(input: StartCodeRunInput): Promise<StartCodeRunResult> {
   if (await isKillSwitchOn()) return { error: "kill_switch" };
+  // FR-18 flag-off rung: the code_agent feature flag gates new runs.
+  const { isFlagEnabled } = await import("../observability/flags.js");
+  if (!(await isFlagEnabled("code_agent"))) return { error: "flag_off" };
   const guard = await guardCategory("code");
   if (!guard.allowed) return { error: "budget_blocked" };
   const repoUrl = input.repoUrl ?? config.codeRepoUrl;
@@ -91,15 +97,24 @@ export async function startCodeRun(input: StartCodeRunInput): Promise<StartCodeR
   if (!task) return { error: "task_required" };
   if (task.length > MAX_TASK_CHARS) return { error: "task_too_long" };
 
+  // T6.4: a fix run for an incident is refused once the circuit is open.
+  if (input.incidentId) {
+    const { circuitOpen } = await import("../observability/fix.js");
+    if (await circuitOpen(input.incidentId)) return { error: "circuit_open" };
+    const { getIncident } = await import("../observability/incidents.js");
+    const incident = await getIncident(input.incidentId);
+    if (!incident) return { error: "incident_not_found" };
+  }
+
   const { rows } = await query<{ id: string }>(
-    `INSERT INTO code_runs (kind, task, status, requester_id, repo_url)
-     VALUES ($1, $2, 'queued', $3, $4)
+    `INSERT INTO code_runs (kind, task, status, requester_id, repo_url, incident_id)
+     VALUES ($1, $2, 'queued', $3, $4, $5)
      RETURNING id`,
-    [input.kind ?? "task", task, input.requester.userId, repoUrl],
+    [input.kind ?? "task", task, input.requester.userId, repoUrl, input.incidentId ?? null],
   );
   const runId = rows[0]!.id;
   void executeCodeRun(runId, { repoUrl, ref: input.ref }).catch((err) => {
-    void markFailed(runId, String(err));
+    void markFailed(runId, String(err)).catch(() => undefined);
   });
   return { run_id: runId, status: "queued" };
 }
@@ -239,12 +254,19 @@ async function notifyRun(
 export async function markFailed(
   runId: string,
   error: string,
-  extra: { testsPassed?: boolean; testsOutput?: string; branch?: string } = {},
+  extra: {
+    testsPassed?: boolean;
+    testsOutput?: string;
+    branch?: string;
+    incidentId?: string | null;
+  } = {},
 ): Promise<void> {
-  const run = await queryOne<{ task: string; requester_id: string | null }>(
-    "SELECT task, requester_id FROM code_runs WHERE id = $1",
-    [runId],
-  );
+  const run = await queryOne<{
+    task: string;
+    requester_id: string | null;
+    incident_id: string | null;
+  }>("SELECT task, requester_id, incident_id FROM code_runs WHERE id = $1", [runId]);
+  const incidentId = extra.incidentId ?? run?.incident_id ?? null;
   await query(
     `UPDATE code_runs
         SET status = 'failed', error = $2,
@@ -279,6 +301,10 @@ export async function markFailed(
     error.slice(0, 500),
     "error",
   );
+  // T6.4: a failed fix attempt feeds the circuit breaker (FR-19).
+  if (incidentId) {
+    await onFixRunFinished(incidentId, { ok: false, error: error.slice(0, 500) });
+  }
 }
 
 /** Execute a queued run: sandbox → agent → verify → commit → push → PR. */
@@ -286,15 +312,21 @@ export async function executeCodeRun(
   runId: string,
   opts: { repoUrl: string; ref?: string },
 ): Promise<void> {
-  const claimed = await query<{ id: string; task: string; requester_id: string | null }>(
+  const claimed = await query<{
+    id: string;
+    task: string;
+    requester_id: string | null;
+    incident_id: string | null;
+  }>(
     `UPDATE code_runs SET status = 'running', started_at = now(), updated_at = now()
       WHERE id = $1 AND status = 'queued'
-      RETURNING id, task, requester_id`,
+      RETURNING id, task, requester_id, incident_id`,
     [runId],
   );
   if (claimed.rows.length === 0) return; // already claimed or gone
   const task = claimed.rows[0]!.task;
   const requesterId = claimed.rows[0]!.requester_id;
+  const incidentId = claimed.rows[0]!.incident_id;
 
   const endpoint = (await getModelSettings()).strong;
   const launch = buildOpencodeLaunch(endpoint);
@@ -381,6 +413,7 @@ export async function executeCodeRun(
         testsPassed: false,
         testsOutput: evidence.testsOutput,
         branch,
+        incidentId,
       });
       return;
     }
@@ -482,8 +515,16 @@ export async function executeCodeRun(
     // T5.3: auto-merge immediately when the owner's toggle and every PRD §8
     // condition allow it; otherwise the run waits for Merge / owner approval.
     await tryAutoMerge(runId);
+
+    // T6.4: this run was fixing an incident — link the PR / move to fixing.
+    if (incidentId) {
+      await onFixRunFinished(incidentId, { ok: true, prUrl });
+    }
   } catch (err) {
     await recordCodeUsage(endpoint, usage, requesterId);
-    await markFailed(runId, String(err instanceof Error ? err.message : err), { branch });
+    await markFailed(runId, String(err instanceof Error ? err.message : err), {
+      branch,
+      incidentId,
+    });
   }
 }
